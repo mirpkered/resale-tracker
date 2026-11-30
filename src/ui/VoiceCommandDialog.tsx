@@ -8,7 +8,7 @@ import { voiceSaleInitial } from '../quickSaleForm'
 import { canProcessVoiceCommand, interpretVoiceTranscript, searchAvailableInventory, verifyVoiceCommandSession, type VoiceAnalysis, type VoiceSaleTarget } from '../voiceCommand'
 import type { QuickSaleInput } from '../quickSale'
 import { remainingAcquisitionCost } from '../lotView'
-import { browserSpeechRecognitionAvailable, createSpeechAttempt, type SpeechWindow } from '../speechRecognition'
+import { browserSpeechRecognitionAvailable, createSpeechAttempt, getNativeSpeechSessionState, subscribeNativeSpeechSession, usesIOSWebKitSpeech, type NativeSpeechSessionState, type SpeechWindow } from '../speechRecognition'
 import { beginSpeechDiagnosticAttempt, formatSpeechDiagnosticReport, getSpeechDiagnosticEvents, recordSpeechDiagnosticEvent, type SpeechDiagnosticEvent } from '../speechDiagnostics'
 import { currentFinancialAmount, type FinancialCommandAnalysis, type FinancialCommand } from '../financialVoiceCommand'
 import { localDateInputValue } from '../localDate'
@@ -21,6 +21,8 @@ function speechFailureMessage(code:string,audioStarted:boolean,recognitionStarte
   if(code==='language-not-supported')return 'The browser speech service does not support English recognition in this session. Use keyboard dictation or type the command.'
   if(code==='start-timeout')return 'The speech service did not report that it started. The attempt was cleaned up; you can retry or use keyboard dictation.'
   if(code==='listening-timeout')return 'The speech service returned no transcript before the listening limit. The attempt was cleaned up; retry or use keyboard dictation.'
+  if(code==='native-session-unconfirmed')return 'iPhone has not confirmed that its previous speech session ended. Resale Tracker will not start overlapping recognition. Wait for the service to finish, then tap Speak again; you can use keyboard dictation or typing meanwhile.'
+  if(code==='final-end-timeout')return audioStarted?'A transcript was received, but iPhone did not confirm that recognition ended. The command is available; another microphone session is blocked until the browser confirms release. Use keyboard dictation meanwhile.':'The iPhone speech service did not confirm that recognition ended. Use keyboard dictation or typing while the browser session is unresolved.'
   if(code==='stop-timeout')return 'The speech service did not finish after Stop listening. Any transcript received was kept; otherwise no command was interpreted. Retry or use keyboard dictation.'
   if(code==='stop-exception')return 'This browser could not finish recognition gracefully. The recording was cancelled safely; retry or use the iPhone keyboard microphone.'
   if(code==='no-final-transcript')return audioStarted?'The browser started and reported audio capture, but returned no recognized text. The microphone indicator does not prove usable audio reached the speech service. Retry; if this repeats, use the iPhone keyboard microphone in Command or type.':'The speech service ended without returning recognized text. Retry or use the iPhone keyboard microphone in Command.'
@@ -49,6 +51,7 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   const [interimTranscript, setInterimTranscript] = useState('')
   const [finalTranscript, setFinalTranscript] = useState('')
   const [speechEvents, setSpeechEvents] = useState<SpeechDiagnosticEvent[]>(()=>getSpeechDiagnosticEvents())
+  const [nativeSpeechState,setNativeSpeechState]=useState<NativeSpeechSessionState>(()=>getNativeSpeechSessionState())
   const [listeningMessage, setListeningMessage] = useState('')
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
   const [diagnosticsCopied, setDiagnosticsCopied] = useState('')
@@ -61,6 +64,7 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   const [detailsOpen, setDetailsOpen] = useState(true)
   const speechAttemptRef = useRef<ReturnType<typeof createSpeechAttempt> | null>(null)
   const diagnosticAttemptRef = useRef<ReturnType<typeof beginSpeechDiagnosticAttempt> | null>(null)
+  const speechPrimerRef=useRef<{attempt:number;sessionId:string;startedAt:number;utterance:SpeechSynthesisUtterance;timer:number}|null>(null)
   const mountedRef = useRef(false)
   const interruptedRef = useRef('')
   const finalTranscriptSeenRef = useRef(false)
@@ -75,6 +79,17 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   const recordSpeechEvent = (event: string, code?: string, attemptInfo=diagnosticAttemptRef.current) => {
     if(!attemptInfo)return
     const events=recordSpeechDiagnosticEvent(attemptInfo.attempt,attemptInfo.sessionId,attemptInfo.startedAt,event,code)
+    if(mountedRef.current)setSpeechEvents(events)
+  }
+
+  const cancelSpeechPrimer=()=>{
+    const pending=speechPrimerRef.current
+    if(!pending)return
+    speechPrimerRef.current=null
+    window.clearTimeout(pending.timer)
+    pending.utterance.onend=null;pending.utterance.onerror=null
+    try{window.speechSynthesis?.cancel()}catch{/* The native recognizer lifecycle remains independently guarded. */}
+    const events=recordSpeechDiagnosticEvent(pending.attempt,pending.sessionId,pending.startedAt,'webkit_priming_cue_cancelled')
     if(mountedRef.current)setSpeechEvents(events)
   }
 
@@ -123,18 +138,20 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   useEffect(() => {
     mountedRef.current = true
     setSpeechEvents(getSpeechDiagnosticEvents())
+    setNativeSpeechState(getNativeSpeechSessionState())
+    const unsubscribeNative=subscribeNativeSpeechSession((state)=>{setNativeSpeechState(state);setSpeechEvents(getSpeechDiagnosticEvents())})
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
-    const interrupt=()=>{const current=speechAttemptRef.current;if(current?.isActive()){interruptedRef.current='app-backgrounded';current.cancel('app-backgrounded')}}
+    const interrupt=()=>{cancelSpeechPrimer();const current=speechAttemptRef.current;if(current?.isActive()){interruptedRef.current='app-backgrounded';current.cancel('app-backgrounded')}}
     const onVisibility=()=>{if(document.visibilityState==='hidden')interrupt()}
     const onPageShow=()=>{if(document.visibilityState==='visible'&&interruptedRef.current==='app-backgrounded'){recordSpeechEvent('app_resumed');setPhase('cancelled');setError('Speech was interrupted when the app went to the background. Tap Speak to start a fresh attempt, use the iPhone keyboard microphone, or type.') }}
-    function close() { recordSpeechEvent('dialog_closed');speechAttemptRef.current?.cancel('dialog-closed');onCloseRef.current() }
+    function close() { recordSpeechEvent('dialog_closed');cancelSpeechPrimer();speechAttemptRef.current?.cancel('dialog-closed');onCloseRef.current() }
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', onKey)
     document.addEventListener('visibilitychange',onVisibility)
     window.addEventListener('pagehide',interrupt)
     window.addEventListener('pageshow',onPageShow)
-    return () => { mountedRef.current = false;window.removeEventListener('keydown', onKey);document.removeEventListener('visibilitychange',onVisibility);window.removeEventListener('pagehide',interrupt);window.removeEventListener('pageshow',onPageShow);speechAttemptRef.current?.cancel('dialog-unmounted');speechAttemptRef.current=null;document.body.style.overflow = previousOverflow }
+    return () => { mountedRef.current = false;window.removeEventListener('keydown', onKey);document.removeEventListener('visibilitychange',onVisibility);window.removeEventListener('pagehide',interrupt);window.removeEventListener('pageshow',onPageShow);unsubscribeNative();cancelSpeechPrimer();speechAttemptRef.current?.cancel('dialog-unmounted');speechAttemptRef.current=null;document.body.style.overflow = previousOverflow }
   }, [])
 
   const interpretTranscript = async (value: string) => {
@@ -190,8 +207,10 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
       speechAttemptRef.current = null
       recordSpeechEvent('stale_recognizer_reference_cleared')
     }
-    const diagnostic = beginSpeechDiagnosticAttempt(previousRegistered)
+    const nativeStateBefore=getNativeSpeechSessionState()
+    const diagnostic = beginSpeechDiagnosticAttempt(previousRegistered||nativeStateBefore!=='idle')
     diagnosticAttemptRef.current = diagnostic
+    recordSpeechEvent('previous_native_session_state',nativeStateBefore,diagnostic)
     setSpeechEvents(getSpeechDiagnosticEvents())
     setDiagnosticsCopied('')
     setListeningMessage('')
@@ -200,6 +219,14 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
     setError('');recognitionErrorCodeRef.current='';commandIdRef.current=''
     setAnalysis(null);setSelectedItemId('');setSelectedBundleItemIds({})
     setInterimTranscript('');setFinalTranscript('')
+
+    if(nativeStateBefore!=='idle'){
+      recordSpeechEvent('next_attempt_blocked',nativeStateBefore,diagnostic)
+      setNativeSpeechState(nativeStateBefore)
+      setPhase('error')
+      setError(speechFailureMessage('native-session-unconfirmed',false,true))
+      return
+    }
 
     if (!canProcessVoiceCommand(authenticated)) {
       recognitionErrorCodeRef.current='session-unavailable'
@@ -221,6 +248,7 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
 
     try {
       const standalone=window.matchMedia?.('(display-mode: standalone)').matches===true||(navigator as Navigator&{standalone?:boolean}).standalone===true
+      const iosWebKit=usesIOSWebKitSpeech(speechWindow)
       recordSpeechEvent('recognition_api_available',(speechWindow.SpeechRecognition?'SpeechRecognition':'webkitSpeechRecognition')+';standalone='+(standalone?'yes':'no'))
       const recognition = new SpeechRecognition()
       recognition.lang='en-US';recognition.continuous=false;recognition.interimResults=true
@@ -238,14 +266,15 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
           if(mountedRef.current&&speechAttemptRef.current===ownedAttempt&&event==='audio_start')setListeningMessage('The browser reports audio capture. This does not confirm that its speech service is returning words.')
           if(mountedRef.current&&speechAttemptRef.current===ownedAttempt&&event==='speech_start')setListeningMessage('The browser reports speech activity. Waiting for recognized words.')
           recordSpeechEvent(event,code,diagnostic)
+          if(mountedRef.current)setNativeSpeechState(getNativeSpeechSessionState())
         },
         onTranscript: ({finalTranscript,interimTranscript}) => {
           if(!mountedRef.current || speechAttemptRef.current!==ownedAttempt)return
           setFinalTranscript(finalTranscript);setInterimTranscript(interimTranscript)
           const visible=[finalTranscript,interimTranscript].filter(Boolean).join(' ').trim()
           if(visible)setText(visible)
-          if(finalTranscript){finalTranscriptSeenRef.current=true;setPhase('transcript_received')}
-          else if(interimTranscript)recordSpeechEvent('interim_transcript_displayed')
+          if(finalTranscript){finalTranscriptSeenRef.current=true;recordSpeechEvent('final_transcript_received',undefined,diagnostic);setPhase('transcript_received')}
+          else if(interimTranscript)recordSpeechEvent('interim_transcript_received',undefined,diagnostic)
         },
         onNoTranscript: () => {
           if(!mountedRef.current || speechAttemptRef.current!==ownedAttempt)return
@@ -281,9 +310,43 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
           setPhase('error')
           setError(speechFailureMessage(failureCode,result.audioStarted,result.recognitionStarted))
         },
-      })
+      },{}, {stopAfterFinalResult:!iosWebKit,gracefulTermination:iosWebKit})
       speechAttemptRef.current=ownedAttempt
-      ownedAttempt.start()
+      let startSent=false
+      const beginNativeRecognition=()=>{
+        if(startSent||!ownedAttempt.isActive())return
+        startSent=true
+        recordSpeechEvent('native_recognition_start_requested',undefined,diagnostic)
+        ownedAttempt.start()
+        setNativeSpeechState(getNativeSpeechSessionState())
+      }
+      if(iosWebKit&&window.speechSynthesis&&typeof SpeechSynthesisUtterance!=='undefined'){
+        setPhase('starting')
+        setListeningMessage('Preparing the iPhone speech service. You will hear a short readiness cue.')
+        recordSpeechEvent('webkit_priming_cue_started',undefined,diagnostic)
+        const utterance=new SpeechSynthesisUtterance('Ready to listen.')
+        utterance.lang='en-US';utterance.volume=0.2;utterance.rate=1
+        const pending={attempt:diagnostic.attempt,sessionId:diagnostic.sessionId,startedAt:diagnostic.startedAt,utterance,timer:0}
+        const launchAfterCue=(event:'webkit_priming_cue_ended'|'webkit_priming_cue_error')=>{
+          if(speechPrimerRef.current!==pending||!ownedAttempt.isActive())return
+          window.clearTimeout(pending.timer);speechPrimerRef.current=null
+          recordSpeechEvent(event,undefined,diagnostic)
+          beginNativeRecognition()
+        }
+        utterance.onend=()=>launchAfterCue('webkit_priming_cue_ended')
+        utterance.onerror=()=>launchAfterCue('webkit_priming_cue_error')
+        pending.timer=window.setTimeout(()=>{
+          if(speechPrimerRef.current!==pending)return
+          recordSpeechEvent('webkit_priming_cue_timeout','application',diagnostic)
+          cancelSpeechPrimer()
+          beginNativeRecognition()
+        },5000)
+        speechPrimerRef.current=pending
+        try{window.speechSynthesis.speak(utterance)}catch{recordSpeechEvent('webkit_priming_cue_error','application',diagnostic);cancelSpeechPrimer();beginNativeRecognition()}
+      }else{
+        if(iosWebKit)recordSpeechEvent('webkit_priming_cue_unavailable','speech-synthesis-unavailable',diagnostic)
+        beginNativeRecognition()
+      }
     } catch (cause) {
       recognitionErrorCodeRef.current='start-exception'
       recordSpeechEvent('start_threw','application')
@@ -302,6 +365,7 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   const cancelListening = () => {
     const current=speechAttemptRef.current
     if(!current?.isActive())return
+    cancelSpeechPrimer()
     interruptedRef.current=''
     recognitionErrorCodeRef.current=''
     setError('')
@@ -371,9 +435,10 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   const closeDialog = () => { recordSpeechEvent('dialog_closed');speechAttemptRef.current?.cancel('dialog-closed');onCloseRef.current() }
   const speechWindow = window as SpeechWindow
   const speechApiName = speechWindow.SpeechRecognition ? 'SpeechRecognition' : speechWindow.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'unavailable'
+  const iosWebKitSpeech=usesIOSWebKitSpeech(speechWindow)
   const standalone = window.matchMedia?.('(display-mode: standalone)').matches === true || (navigator as Navigator & { standalone?: boolean }).standalone === true
   const copyDiagnostics = async () => {
-    const report = formatSpeechDiagnosticReport({ apiAvailable: speechAvailable, apiName: speechApiName, standalone, phase, interpretationAttempts, errorCode: recognitionErrorCodeRef.current, events: speechEvents })
+    const report = formatSpeechDiagnosticReport({ apiAvailable: speechAvailable, apiName: speechApiName, standalone, phase, interpretationAttempts, errorCode: recognitionErrorCodeRef.current, nativeSessionState:getNativeSpeechSessionState(), events: speechEvents })
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(report)
       else {
@@ -390,8 +455,10 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
     <section className="modal voice-dialog" role="dialog" aria-modal="true" aria-labelledby="voice-dialog-title" aria-describedby="voice-dialog-help">
       <header><div><span className="eyebrow">PRIVATE INVENTORY COMMAND</span><h2 id="voice-dialog-title">Voice command</h2></div><button className="icon-button" aria-label="Close voice command" onClick={closeDialog}><X size={19}/></button></header>
       <p id="voice-dialog-help" className="voice-privacy-note">Speech is processed by your browser and may use its speech service. Resale Tracker does not save raw audio or send your inventory for transcription. Typed commands stay on this device.</p>
+      {iosWebKitSpeech&&<p className="voice-privacy-note">iPhone compatibility: a short “Ready to listen” cue helps reset WebKit between microphone sessions. Pause after speaking so recognition can finish naturally.</p>}
       <div className="voice-input-actions">
-        {speechAvailable && <button className={`primary voice-mic ${phase === 'listening' || phase === 'transcript_received' ? 'listening' : ''}`} disabled={busy || phase === 'stopping' || phase === 'cancelling'} onClick={phase === 'starting' ? cancelListening : phase === 'listening' || phase === 'transcript_received' ? stopListening : startListening}>{phase === 'starting' ? 'Cancel starting' : phase === 'listening' ? <><Square size={16}/> Stop listening</> : phase === 'transcript_received' ? 'Finish recognition' : phase === 'stopping' ? 'Finishing…' : phase === 'cancelling' ? 'Cancelling…' : busy ? 'Interpreting…' : <><Mic size={17}/> Speak command</>}</button>}
+        {speechAvailable && !(iosWebKitSpeech&&(phase==='listening'||phase==='transcript_received')) && <button className={`primary voice-mic ${phase === 'listening' || phase === 'transcript_received' ? 'listening' : ''}`} disabled={busy || phase === 'stopping' || phase === 'cancelling'} onClick={phase === 'starting' ? cancelListening : phase === 'listening' || phase === 'transcript_received' ? stopListening : startListening}>{phase === 'starting' ? 'Cancel starting' : phase === 'listening' ? <><Square size={16}/> Stop listening</> : phase === 'transcript_received' ? 'Finish recognition' : phase === 'stopping' ? 'Finishing…' : phase === 'cancelling' ? 'Cancelling…' : busy ? 'Interpreting…' : <><Mic size={17}/> Speak command</>}</button>}
+        {iosWebKitSpeech&&(phase==='listening'||phase==='transcript_received')&&<span className="listening-indicator" role="status"><i/>{phase==='transcript_received'?'Finishing recognition naturally…':'Speak, then pause. iPhone will finish recognition automatically.'}</span>}
         {(phase === 'starting' || phase === 'listening' || phase === 'stopping' || phase === 'cancelling' || phase === 'transcript_received')&&<span className="listening-indicator" role="status"><i/>{listeningMessage|| (phase==='starting'?'Starting speech service…':phase==='listening'?'Listening for speech':phase==='stopping'?'Finishing recognition…':phase==='cancelling'?'Cancelling recording…':'Transcript received; finishing recognition…')}</span>}
         {(phase === 'listening' || phase === 'transcript_received' || phase === 'stopping')&&<button className="secondary voice-cancel" type="button" onClick={cancelListening}>Cancel recording</button>}
       </div>
@@ -399,7 +466,7 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
       {(interimTranscript || finalTranscript) && <div className="speech-transcript-status" aria-live="polite">{interimTranscript&&<div><span>Interim transcript</span><b>{interimTranscript}</b></div>}{finalTranscript&&<div><span>Final transcript</span><b>{finalTranscript}</b></div>}</div>}
       <details className="speech-diagnostics" open={diagnosticsOpen} onToggle={(event)=>setDiagnosticsOpen(event.currentTarget.open)}>
         <summary>Speech diagnostics</summary>
-        <div className="speech-diagnostic-grid"><div><span>Browser API</span><b>{speechAvailable?`${speechApiName} exposed`:'Not exposed'}</b><small>API exposure does not guarantee an iOS speech service will return text.</small></div><div><span>App display</span><b>{standalone?'Home Screen / standalone':'Browser tab'}</b></div><div><span>Current state</span><b>{phaseLabel}</b></div><div><span>Automatic interpretation</span><b>{interpretationAttempts ? `Attempted ${interpretationAttempts} time${interpretationAttempts===1?'':'s'}` : 'Not attempted'}</b></div><div><span>Last error code</span><b>{recognitionErrorCodeRef.current||'None'}</b></div></div>
+        <div className="speech-diagnostic-grid"><div><span>Browser API</span><b>{speechAvailable?`${speechApiName} exposed`:'Not exposed'}</b><small>API exposure does not guarantee an iOS speech service will return text.</small></div><div><span>App display</span><b>{standalone?'Home Screen / standalone':'Browser tab'}</b></div><div><span>Current state</span><b>{phaseLabel}</b></div><div><span>Native service</span><b>{nativeSpeechState==='idle'?'No session active · another attempt allowed':nativeSpeechState==='termination-unconfirmed'?'Termination unconfirmed · retry blocked':`Session ${nativeSpeechState}`}</b></div><div><span>Automatic interpretation</span><b>{interpretationAttempts ? `Attempted ${interpretationAttempts} time${interpretationAttempts===1?'':'s'}` : 'Not attempted'}</b></div><div><span>Last error code</span><b>{recognitionErrorCodeRef.current||'None'}</b></div></div>
         {speechEvents.length>0&&<ul className="speech-diagnostic-events" aria-label="Recent browser speech events">{speechEvents.slice(-12).map((event,index)=><li key={`${event.sessionId}-${event.at}-${event.event}-${index}`}><span>{event.sessionId} +{(event.at/1000).toFixed(1)}s</span><b>{event.event}</b>{event.code&&<em>{event.code}</em>}</li>)}</ul>}
         <div className="speech-diagnostic-actions"><button type="button" className="secondary" onClick={()=>void copyDiagnostics()}>Copy diagnostics</button><small>{diagnosticsCopied||'Copied report omits transcript, inventory, account details, and tokens. Nothing is transmitted.'}</small></div>
       </details>

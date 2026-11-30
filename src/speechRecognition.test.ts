@@ -209,6 +209,8 @@ describe('recoverable speech attempts', () => {
     vi.advanceTimersByTime(300)
     expect(current.complete.mock.calls[0][0]).toMatchObject({transcript:null,audioStarted:true,recognitionStarted:true,code:'listening-timeout'})
     expect(current.event).toHaveBeenCalledWith('application_timeout','listening-timeout')
+    // A delayed native end releases the page-wide WebKit session guard.
+    speech.end()
   })
 
   it('does not call a session transcript-free after interim words have arrived',()=>{
@@ -233,6 +235,7 @@ describe('recoverable speech attempts', () => {
     expect(speech.aborts).toBe(1)
     expect(current.complete.mock.calls[0][0]).toMatchObject({transcript:'recognized',code:'stop-timeout',endReceived:false})
     expect(current.event).toHaveBeenCalledWith('cleanup_completed','without-onend')
+    speech.end()
   })
 
   it('recovers from missing onend after cancellation without interpreting',()=>{
@@ -240,6 +243,7 @@ describe('recoverable speech attempts', () => {
     const speech=fakeRecognition(),current=attemptFor(speech)
     current.attempt.start();speech.onstart?.();speech.result('do not interpret');current.attempt.cancel();vi.advanceTimersByTime(30)
     expect(current.complete.mock.calls[0][0]).toMatchObject({transcript:null,cancelled:true,endReceived:false})
+    speech.end()
   })
 
   it.each(['not-allowed','service-not-allowed','audio-capture','network','no-speech'])('cleans up browser error %s whether it arrives before or after audio',error=>{
@@ -256,9 +260,11 @@ describe('recoverable speech attempts', () => {
     pending.attempt.start();errored.fail('network');vi.advanceTimersByTime(30)
     expect(pending.complete.mock.calls[0][0]).toMatchObject({code:'network',endReceived:false})
     expect(errored.aborts).toBe(1)
+    errored.end()
     const broken=fakeRecognition();broken.start=()=>{throw new Error('gesture rejected')};const failed=attemptFor(broken)
     failed.attempt.start()
     expect(failed.complete.mock.calls[0][0]).toMatchObject({code:'start-exception',endReceived:false})
+    broken.end()
   })
 
   it('cleans up a start timeout and does not retain a retry blocker',()=>{
@@ -267,6 +273,7 @@ describe('recoverable speech attempts', () => {
     current.attempt.start();vi.advanceTimersByTime(100)
     expect(current.complete.mock.calls[0][0]).toMatchObject({code:'start-timeout',endReceived:false})
     expect(current.attempt.isActive()).toBe(false)
+    speech.end()
   })
 
   it('ignores late callbacks from a finished recognizer and does not create a second completion',()=>{

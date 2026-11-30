@@ -31,6 +31,7 @@ export interface SpeechDiagnosticSnapshot {
   interpretationAttempts: number
   errorCode: string
   events: SpeechDiagnosticEvent[]
+  nativeSessionState?: string
 }
 
 /** Copy-safe report. Spoken words, inventory, account data, and tokens are never included. */
@@ -42,6 +43,8 @@ export function formatSpeechDiagnosticReport(snapshot: SpeechDiagnosticSnapshot)
     `Current state: ${snapshot.phase}`,
     `Automatic interpretation attempts: ${snapshot.interpretationAttempts}`,
     `Last recognition error code: ${snapshot.errorCode || 'none'}`,
+    `Native recognition session: ${snapshot.nativeSessionState ?? 'unknown'}`,
+    `Another microphone attempt permitted: ${snapshot.nativeSessionState === 'termination-unconfirmed' || snapshot.nativeSessionState === 'starting' || snapshot.nativeSessionState === 'listening' ? 'no' : 'yes'}`,
     'Recent browser events (transcript content omitted):',
   ]
   const events = snapshot.events.slice(-20)
