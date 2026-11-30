@@ -16,6 +16,7 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
   const savingRef = useRef(false)
   const initialStorageIssue = getLocalPersistenceIssue()
   const storageBlockedRef = useRef(Boolean(initialStorageIssue))
+  const storageQuotaBlockedRef = useRef(Boolean(initialStorageIssue?.quotaExceeded))
   const retryCountRef = useRef(0)
   const initializedRef = useRef(false)
   const connectionPromiseRef = useRef<Promise<void> | null>(null)
@@ -33,14 +34,15 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
 
   const reportLocalStorageError = useCallback((cause?: unknown) => {
-    if (cause === undefined) { storageBlockedRef.current = false; setStorageError(''); setLocalPersistenceVerified(true); return }
+    if (cause === undefined) { storageBlockedRef.current = false; storageQuotaBlockedRef.current = false; setStorageError(''); setLocalPersistenceVerified(true); return }
     storageBlockedRef.current = true
     setLocalPersistenceVerified(false)
     const quota = cause instanceof BrowserStorageError && cause.quotaExceeded
+    storageQuotaBlockedRef.current = quota
     setStorageError(quota
       ? 'Your iPhone’s local app storage is full. Download a private inventory backup before recovery. Current records stay visible; a GitHub-confirmed save can restore them after reopening.'
       : `This device could not persist the latest local workspace${cause instanceof Error ? `: ${cause.message}` : '.'} Download a private backup before recovery.`)
-    setStatus((current) => current === 'saving' ? current : 'storage_full')
+    setStatus((current) => current === 'saving' ? current : quota ? 'storage_full' : 'storage_error')
   }, [])
 
   const persistWorkspace = useCallback((next: LocalWorkspace) => {
@@ -182,7 +184,7 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
         } catch { setStatus('conflict'); setError(cause.message) }
       } else {
         const remoteMessage = cause instanceof Error ? cause.message : 'Cloud save failed.'
-        setStatus(!navigator.onLine ? 'offline' : storageBlockedRef.current ? 'storage_full' : 'failed')
+        setStatus(!navigator.onLine ? 'offline' : storageBlockedRef.current ? storageQuotaBlockedRef.current ? 'storage_full' : 'storage_error' : 'failed')
         setError(storageBlockedRef.current ? `Local persistence failed and the cloud save also failed: ${remoteMessage} Download a private backup; automatic retries are paused.` : `${remoteMessage} Local edits remain queued.`)
         if (navigator.onLine && !storageBlockedRef.current) { retryCountRef.current = Math.min(retryCountRef.current + 1, 6); const delay = Math.min(60_000, 2_000 * 2 ** (retryCountRef.current - 1)); window.setTimeout(() => { void saveNow() }, delay) }
       }

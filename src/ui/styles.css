@@ -170,7 +170,7 @@ html[data-theme=dark] .startup-error{background:#3a2822;border-color:#634538;col
 .bundle-selected-items{display:grid;gap:7px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow-wrap:anywhere}
 .bundle-selected-items>span,.bundle-selected-items>small{font-size:11px;line-height:1.45;overflow-wrap:anywhere}
 /* Storage recovery remains visible on mobile without widening the app shell. */
-.sync-strip.sync-storage_full,.sync-strip.sync-failed{border-color:#d99b87;background:color-mix(in srgb,#f8e7e1 32%,var(--panel))}
+.sync-strip.sync-storage_full,.sync-strip.sync-storage_error,.sync-strip.sync-failed{border-color:#d99b87;background:color-mix(in srgb,#f8e7e1 32%,var(--panel))}
 .private-backup-alert,.private-backup-action{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:10px 34px 0;padding:14px 16px;border:1px solid #e2b56c;border-radius:11px;background:color-mix(in srgb,#fff2d7 45%,var(--panel));color:var(--text)}
 .private-backup-alert>div,.private-backup-action>div{display:grid;gap:5px;min-width:0}
 .private-backup-alert b,.private-backup-action b{font-size:13px}
