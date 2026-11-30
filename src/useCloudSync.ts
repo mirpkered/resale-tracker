@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { applyCloudMerge, applyThreeWayChoices, CloudSyncError, GitHubCloudStorageAdapter, hasTrackerRecords, previewCloudMerge, reconcileCloudSnapshots, requiresCloudMergeReview, threeWayMerge, type CloudSession, type CloudSyncStatus, type MergeChoice, type MergePreview } from './cloudSync'
 import type { TrackerData } from './domain'
-import { adoptRemoteDocument, clearRememberedSignOut, exportPendingBatch, isWorkspaceDirty, preserveLocalRecoveryBackup, receiveRemoteDocument, rememberSignOut, saveWorkspace, withLocalData, type LocalWorkspace, type RemoteDocument } from './storage'
+import { adoptRemoteDocument, BrowserStorageError, clearRememberedSignOut, exportPendingBatch, getLocalPersistenceIssue, isLocalPersistenceVerified, isWorkspaceDirty, preserveLocalRecoveryBackup, receiveRemoteDocument, rememberSignOut, saveWorkspace, type LocalWorkspace, type RemoteDocument } from './storage'
 import { attachCloudRefreshEvents, shouldRefreshCloud } from './syncLifecycle'
 
 const enabled = import.meta.env.VITE_AUTO_SYNC_ENABLED === '1'
@@ -14,6 +14,8 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
   const dataRef = useRef(workspace.data); dataRef.current = workspace.data
   const sessionRef = useRef<CloudSession | null>(null)
   const savingRef = useRef(false)
+  const initialStorageIssue = getLocalPersistenceIssue()
+  const storageBlockedRef = useRef(Boolean(initialStorageIssue))
   const retryCountRef = useRef(0)
   const initializedRef = useRef(false)
   const connectionPromiseRef = useRef<Promise<void> | null>(null)
@@ -25,20 +27,38 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
   const [recoveryRemote, setRecoveryRemote] = useState<RemoteDocument | null>(null)
   const [choices, setChoices] = useState<Record<string, MergeChoice>>({})
   const [error, setError] = useState('')
+  const [storageError, setStorageError] = useState(initialStorageIssue?.message ?? '')
+  const [localPersistenceVerified, setLocalPersistenceVerified] = useState(isLocalPersistenceVerified)
   const [revision, setRevision] = useState<number | null>(null)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
 
+  const reportLocalStorageError = useCallback((cause?: unknown) => {
+    if (cause === undefined) { storageBlockedRef.current = false; setStorageError(''); setLocalPersistenceVerified(true); return }
+    storageBlockedRef.current = true
+    setLocalPersistenceVerified(false)
+    const quota = cause instanceof BrowserStorageError && cause.quotaExceeded
+    setStorageError(quota
+      ? 'Your iPhone’s local app storage is full. Download a private inventory backup before recovery. Current records stay visible; a GitHub-confirmed save can restore them after reopening.'
+      : `This device could not persist the latest local workspace${cause instanceof Error ? `: ${cause.message}` : '.'} Download a private backup before recovery.`)
+    setStatus((current) => current === 'saving' ? current : 'storage_full')
+  }, [])
+
+  const persistWorkspace = useCallback((next: LocalWorkspace) => {
+    try { saveWorkspace(next); reportLocalStorageError(); return true }
+    catch (cause) { reportLocalStorageError(cause); return false }
+  }, [reportLocalStorageError])
+
   const acceptRemote = useCallback((document: RemoteDocument) => {
     const current = workspaceRef.current
-    const result = receiveRemoteDocument(current, JSON.stringify(document))
+    const result = receiveRemoteDocument(current, JSON.stringify(document), { persist: false })
     if (result.conflict) {
-      saveWorkspace(result.workspace); setWorkspace(result.workspace); setStatus('conflict')
+      workspaceRef.current = result.workspace; setWorkspace(result.workspace); persistWorkspace(result.workspace); setStatus('conflict')
       return false
     }
     workspaceRef.current = result.workspace; dataRef.current = result.workspace.data
-    setWorkspace(result.workspace); setData(result.workspace.data); setRevision(result.workspace.baseRevision); setLastSavedAt(result.workspace.lastConfirmedAt ?? document.updatedAt)
+    setWorkspace(result.workspace); setData(result.workspace.data); setRevision(result.workspace.baseRevision); setLastSavedAt(result.workspace.lastConfirmedAt ?? document.updatedAt); persistWorkspace(result.workspace)
     return true
-  }, [setData, setWorkspace])
+  }, [persistWorkspace, setData, setWorkspace])
 
   const loadRemote = useCallback(async (source: 'initial' | 'conflict') => {
     const loaded = await adapter.load()
@@ -55,9 +75,9 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
     }
     if (dirty && !remoteChanged) { setStatus('unsynced'); setError('Local changes are queued and will save automatically.'); return }
     if (!dirty) {
-      if (remoteChanged && hasTrackerRecords(current.data)) preserveLocalRecoveryBackup(current, `Automatic sync recovery before adopting GitHub revision ${loaded.document.revision}.`)
+      if (remoteChanged && hasTrackerRecords(current.data)) await preserveLocalRecoveryBackup(current, `Automatic sync recovery before adopting GitHub revision ${loaded.document.revision}.`)
       if (!acceptRemote(loaded.document)) { setError('The local snapshot could not be safely advanced to GitHub. Local data remains preserved.'); return }
-      setRecoveryRemote(null); setMerge(null); setError(''); setStatus('saved'); return
+      setRecoveryRemote(null); setMerge(null); setError(storageBlockedRef.current ? 'Cloud revision confirmed. This device could not save its local acknowledgment; the next online startup will reload the confirmed GitHub snapshot.' : ''); setStatus('saved'); return
     }
     const reconciliation = reconcileCloudSnapshots(current.baseline, current.data, current.baseRevision, loaded.document, current.recoveryRequired)
     if (reconciliation.kind === 'recovery') {
@@ -72,8 +92,8 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
       setError(''); setStatus('saved'); return
     }
     const rebased: LocalWorkspace = { ...current, data: result.data, baseRevision: loaded.document.revision, baseline: serialize(loaded.document.data), pendingBatch: undefined, remoteCandidate: undefined, recoveryRequired: undefined }
-    saveWorkspace(rebased); workspaceRef.current = rebased; dataRef.current = result.data; setWorkspace(rebased); setData(result.data); setRecoveryRemote(null); setMerge(null); setError(''); setStatus('unsynced')
-  }, [acceptRemote, adapter, setData, setWorkspace])
+    workspaceRef.current = rebased; dataRef.current = result.data; setWorkspace(rebased); setData(result.data); persistWorkspace(rebased); setRecoveryRemote(null); setMerge(null); setError(''); setStatus('unsynced')
+  }, [acceptRemote, adapter, persistWorkspace, setData, setWorkspace])
 
   const connect = useCallback(() => { window.location.assign('/api/auth/start') }, [])
   const signOut = useCallback(async () => {
@@ -95,13 +115,14 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
       sessionRef.current = current; setSession(current)
       await loadRemote('initial')
     } catch (cause) {
-      setStatus(!navigator.onLine ? 'offline' : cause instanceof CloudSyncError && cause.status === 401 ? 'reauthorize' : 'failed')
+      if (cause instanceof BrowserStorageError) reportLocalStorageError(cause)
+      else setStatus(!navigator.onLine ? 'offline' : cause instanceof CloudSyncError && cause.status === 401 ? 'reauthorize' : 'failed')
       setError(!navigator.onLine ? 'Offline. The last confirmed inventory remains on this device when available.' : cause instanceof Error ? cause.message : 'Could not load private GitHub data.')
     }
     })()
     connectionPromiseRef.current = running
     try { await running } finally { connectionPromiseRef.current = null; lastConnectionCheckRef.current = Date.now() }
-  }, [adapter, loadRemote])
+  }, [adapter, loadRemote, reportLocalStorageError])
 
   useEffect(() => {
     if (!enabled || initializedRef.current) return
@@ -127,14 +148,20 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
     try {
       const prepared = exportPendingBatch(starting)
       workspaceRef.current = prepared.workspace; setWorkspace(prepared.workspace)
+      // Pending metadata is small; the full sync payload exists only in memory
+      // for this request and is never written as another workspace copy.
+      persistWorkspace(prepared.workspace)
       const saved = await adapter.save(prepared.batch)
       const latest = workspaceRef.current
-      const result = receiveRemoteDocument(latest, JSON.stringify(saved.document))
+      const result = receiveRemoteDocument(latest, JSON.stringify(saved.document), { persist: false })
       if (result.conflict) {
-        saveWorkspace(result.workspace); setWorkspace(result.workspace); setRevision(saved.document.revision); setStatus('conflict'); setError('A newer local edit arrived during save. Your local changes are preserved; review the latest cloud revision.')
+        workspaceRef.current = result.workspace; setWorkspace(result.workspace); persistWorkspace(result.workspace); setRevision(saved.document.revision); setStatus('conflict'); setError('GitHub accepted the earlier batch, but a newer local edit arrived during save. Both copies are preserved; review the latest cloud revision.')
       } else {
         workspaceRef.current = result.workspace; dataRef.current = result.workspace.data
-        setWorkspace(result.workspace); setData(result.workspace.data); setRevision(saved.document.revision); setLastSavedAt(saved.syncConfirmedAt); setStatus('saved')
+        setWorkspace(result.workspace); setData(result.workspace.data); setRevision(saved.document.revision); setLastSavedAt(saved.syncConfirmedAt)
+        const locallyConfirmed = persistWorkspace(result.workspace)
+        setStatus('saved')
+        setError(locallyConfirmed ? '' : `GitHub confirmed revision ${saved.document.revision}. The iPhone could not store the local acknowledgment; reopening online will reload the confirmed cloud data.`)
       }
     } catch (cause) {
       const current = workspaceRef.current
@@ -148,17 +175,19 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
           const baseline = JSON.parse(current.baseline) as TrackerData, result = threeWayMerge(baseline, current.data, latest.document.data)
           if (!result.conflicts.length) {
             const rebased: LocalWorkspace = { ...current, data: result.data, baseRevision: latest.document.revision, baseline: serialize(latest.document.data), pendingBatch: undefined, remoteCandidate: undefined }
-            saveWorkspace(rebased); workspaceRef.current = rebased; dataRef.current = result.data; setWorkspace(rebased); setData(result.data); setStatus('unsynced'); setError('Cloud changes were merged. Your local edits are queued for save.')
+            workspaceRef.current = rebased; dataRef.current = result.data; setWorkspace(rebased); setData(result.data); persistWorkspace(rebased); setStatus('unsynced'); setError('Cloud changes were merged. Your local edits are queued for save.')
           } else {
             setMerge({ preview: result, remote: latest.document, source: 'conflict', strategy: 'three_way', baseline, localSnapshot: serialize(current.data), workspaceSnapshot: serialize(current.data), localData: current.data }); setChoices({}); setStatus('conflict'); setError('Another device changed the same fields. Nonoverlapping changes were merged; review only these overlapping edits.')
           }
         } catch { setStatus('conflict'); setError(cause.message) }
       } else {
-        setStatus(navigator.onLine ? 'failed' : 'offline'); setError(cause instanceof Error ? cause.message : 'Cloud save failed. Local edits remain queued.')
-        if (navigator.onLine) { retryCountRef.current = Math.min(retryCountRef.current + 1, 6); const delay = Math.min(60_000, 2_000 * 2 ** (retryCountRef.current - 1)); window.setTimeout(() => { void saveNow() }, delay) }
+        const remoteMessage = cause instanceof Error ? cause.message : 'Cloud save failed.'
+        setStatus(!navigator.onLine ? 'offline' : storageBlockedRef.current ? 'storage_full' : 'failed')
+        setError(storageBlockedRef.current ? `Local persistence failed and the cloud save also failed: ${remoteMessage} Download a private backup; automatic retries are paused.` : `${remoteMessage} Local edits remain queued.`)
+        if (navigator.onLine && !storageBlockedRef.current) { retryCountRef.current = Math.min(retryCountRef.current + 1, 6); const delay = Math.min(60_000, 2_000 * 2 ** (retryCountRef.current - 1)); window.setTimeout(() => { void saveNow() }, delay) }
       }
     } finally { savingRef.current = false }
-  }, [adapter, merge, online, setData, setWorkspace])
+  }, [adapter, merge, online, persistWorkspace, setData, setWorkspace])
 
   useEffect(() => {
     if (!enabled || !session || !online || merge || !isWorkspaceDirty(workspace)) {
@@ -193,21 +222,21 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
         : applyCloudMerge(merge.localData, fresh.document.data, merge.preview, choices)
       combined.auditEvents = [...(combined.auditEvents ?? []), { id: crypto.randomUUID(), at: new Date().toISOString(), action: 'cloud_merge', summary: 'Approved local and GitHub records in a cloud reconciliation.' }].slice(-500)
       const rebased = { ...current, data: combined, baseRevision: fresh.document.revision, baseline: serialize(fresh.document.data), pendingBatch: undefined, remoteCandidate: undefined }
-      const queued = withLocalData(rebased, combined)
-      workspaceRef.current = queued; dataRef.current = combined; setWorkspace(queued); setData(combined); setMerge(null); setChoices({}); setStatus('unsynced'); setError('')
+      const queued = { ...rebased, data: combined }
+      workspaceRef.current = queued; dataRef.current = combined; setWorkspace(queued); setData(combined); persistWorkspace(queued); setMerge(null); setChoices({}); setStatus('unsynced'); setError(storageBlockedRef.current ? 'The approved merge is preserved in memory and will still be sent to GitHub; local persistence failed.' : '')
       window.setTimeout(() => { void saveNow() }, 0)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not merge local records.') }
-  }, [adapter, choices, merge, saveNow, setData, setWorkspace])
+  }, [adapter, choices, merge, persistWorkspace, saveNow, setData, setWorkspace])
 
   const recoverByLoadingCloud = useCallback(async () => {
     if (!recoveryRemote || !sessionRef.current) return
     try {
       const fresh = await adapter.load()
-      preserveLocalRecoveryBackup(workspaceRef.current, `Explicit recovery before loading GitHub revision ${fresh.document.revision}.`)
-      const next = adoptRemoteDocument(JSON.stringify(fresh.document))
-      workspaceRef.current = next; dataRef.current = next.data; setWorkspace(next); setData(next.data); setRevision(next.baseRevision); setLastSavedAt(fresh.syncConfirmedAt); setRecoveryRemote(null); setMerge(null); setError('A recoverable copy of the prior device data was saved before loading GitHub.'); setStatus('saved')
+      await preserveLocalRecoveryBackup(workspaceRef.current, `Explicit recovery before loading GitHub revision ${fresh.document.revision}.`)
+      const next = adoptRemoteDocument(JSON.stringify(fresh.document), { persist: false })
+      workspaceRef.current = next; dataRef.current = next.data; setWorkspace(next); setData(next.data); setRevision(next.baseRevision); setLastSavedAt(fresh.syncConfirmedAt); setRecoveryRemote(null); setMerge(null); persistWorkspace(next); setError(storageBlockedRef.current ? 'GitHub inventory loaded after a recoverable local copy was kept. This device could not persist the new snapshot; it will reload from GitHub next time.' : 'A recoverable copy of the prior device data was saved before loading GitHub.'); setStatus('saved')
     } catch (cause) { setStatus('failed'); setError(cause instanceof Error ? cause.message : 'Could not safely recover the cloud snapshot.') }
-  }, [adapter, recoveryRemote, setData, setWorkspace])
+  }, [adapter, persistWorkspace, recoveryRemote, setData, setWorkspace])
 
   const reviewLatest = useCallback(async () => {
     try { await loadRemote('conflict') } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load the latest revision.') }
@@ -231,5 +260,5 @@ export function useCloudSync(workspace: LocalWorkspace, setWorkspace: (workspace
     setChoices({}); setStatus('needs_merge'); setError('Review the imported device backup before syncing it.')
   }, [adapter])
 
-  return { enabled, configured, session, status, merge, recoveryRemote, recoverByLoadingCloud, choices, setChoice: (key: string, value: MergeChoice) => setChoices((current) => ({ ...current, [key]: value })), approveMerge, connect, signOut, reviewLatest, refresh: () => loadRemote('initial'), retry: checkConnection, reviewLocalBackup, verifySession, error, revision, lastSavedAt }
+  return { enabled, configured, session, status, merge, recoveryRemote, recoverByLoadingCloud, choices, setChoice: (key: string, value: MergeChoice) => setChoices((current) => ({ ...current, [key]: value })), approveMerge, connect, signOut, reviewLatest, refresh: () => loadRemote('initial'), retry: checkConnection, reviewLocalBackup, verifySession, error, storageError, localPersistenceVerified, reportLocalStorageError, revision, lastSavedAt }
 }

@@ -169,3 +169,16 @@ html[data-theme=dark] .startup-error{background:#3a2822;border-color:#634538;col
 .bundle-total-callout{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow-wrap:anywhere}
 .bundle-selected-items{display:grid;gap:7px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow-wrap:anywhere}
 .bundle-selected-items>span,.bundle-selected-items>small{font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+/* Storage recovery remains visible on mobile without widening the app shell. */
+.sync-strip.sync-storage_full,.sync-strip.sync-failed{border-color:#d99b87;background:color-mix(in srgb,#f8e7e1 32%,var(--panel))}
+.private-backup-alert,.private-backup-action{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:10px 34px 0;padding:14px 16px;border:1px solid #e2b56c;border-radius:11px;background:color-mix(in srgb,#fff2d7 45%,var(--panel));color:var(--text)}
+.private-backup-alert>div,.private-backup-action>div{display:grid;gap:5px;min-width:0}
+.private-backup-alert b,.private-backup-action b{font-size:13px}
+.private-backup-alert span,.private-backup-action span,.private-backup-action strong{font-size:12px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+.private-backup-alert button,.private-backup-action button{min-height:44px;flex:none}
+.private-backup-action{margin:0 0 16px;background:var(--panel);border-color:var(--line)}
+.private-backup-action strong{color:#9b4a31}
+.sync-recovery-facts{display:grid;gap:5px;padding:12px 14px;border-radius:9px;border:1px solid var(--line);background:var(--panel);font-size:12px}
+.sync-recovery-facts b{font-size:12px;color:var(--text)}
+.sync-recovery-facts span{color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+@media(max-width:760px){.private-backup-alert,.private-backup-action{align-items:stretch;flex-direction:column;margin:10px 14px 0;padding:13px}.private-backup-action{margin:0 0 14px}.private-backup-alert button,.private-backup-action button{width:100%;min-height:46px;justify-content:center}.sync-recovery-facts{padding:11px}}

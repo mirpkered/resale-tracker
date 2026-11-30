@@ -79,6 +79,13 @@ describe('automatic cloud sync adapter', () => {
     await expect(new GitHubCloudStorageAdapter().save(batch)).rejects.toMatchObject({ status: 409, kind: 'revision_conflict' })
   })
 
+  it('keeps a remote API quota response distinct from a browser storage quota exception', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'api_rate_limit', message: 'GitHub API quota exceeded.' }), { status: 429 })))
+    const batch = { format: 'resale-tracker-sync-batch' as const, schemaVersion: '1.0' as const, batchId: 'remote-quota', baseRevision: 0, createdAt: '2026-11-30T00:00:00Z', data: blankData() }
+    const adapter = new GitHubCloudStorageAdapter()
+    await expect(adapter.save(batch)).rejects.toMatchObject({ name: 'CloudSyncError', status: 429, message: 'GitHub API quota exceeded.' })
+  })
+
   it('keeps authentication expiry distinct from an authenticated session restoration', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }))
