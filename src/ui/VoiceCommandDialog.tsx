@@ -317,27 +317,35 @@ export function VoiceCommandDialog({ data, authenticated, verifySession, onClose
   const confirmSale = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!command || analysis?.kind!=='sale' || confirmingRef.current) return
+    const form = event.currentTarget
+    if (!(form instanceof HTMLFormElement)) { setPhase('error');setError('The sale form could not be read. No sale was recorded.');return }
+    if (!form.checkValidity()) { form.reportValidity();setPhase('result');setError('Complete the required sale details before confirming. No sale was recorded.');return }
+    // React only guarantees currentTarget while this submit callback is running.
+    // Snapshot every field and selected unit synchronously before session checks
+    // can suspend the handler.
+    let snapshot: Readonly<QuickSaleInput>
+    try {
+      const formData = new FormData(form)
+      snapshot = Object.freeze({
+        date: String(formData.get('date') ?? ''),
+        platform: String(formData.get('platform') ?? ''),
+        grossCents: dollarsToCents(String(formData.get('gross') ?? '')),
+        feeCents: dollarsToCents(String(formData.get('fees') ?? '')),
+        shippingCents: dollarsToCents(String(formData.get('shipping') ?? '')),
+        otherExpenseCents: dollarsToCents(String(formData.get('other') ?? '')),
+        quantity: Number(formData.get('quantity') || command.quantity),
+        paymentReceived: formData.get('paymentReceived') === 'yes',
+        externalSource: 'voice-command',
+        externalId: command.commandId,
+      })
+    } catch (cause) { setPhase('result');setError(cause instanceof Error?cause.message:'Enter valid sale details. No sale was recorded.');return }
     const multi = bundleProposal
     if ((bundleProposal ? !bundleSelectionValid : !resolvedItem)) { setError('Choose an available inventory record for every title before confirming.');return }
+    const selections=multi?bundleSelections:[{itemId:resolvedItem!.id,quantity:snapshot.quantity??1}]
     confirmingRef.current = true; setPhase('processing'); setError('')
     try {
       await verifyVoiceCommandSession(authenticated, verifySession)
-      const form = new FormData(event.currentTarget)
-      const amountCents = dollarsToCents(String(form.get('gross') ?? ''))
-      const input: QuickSaleInput = {
-        date: String(form.get('date')),
-        platform: String(form.get('platform')),
-        grossCents: amountCents,
-        feeCents: dollarsToCents(String(form.get('fees'))),
-        shippingCents: dollarsToCents(String(form.get('shipping'))),
-        otherExpenseCents: dollarsToCents(String(form.get('other'))),
-        quantity: Number(form.get('quantity')||command.quantity),
-        paymentReceived: form.get('paymentReceived')==='yes',
-        externalSource: 'voice-command',
-        externalId: command!.commandId,
-      }
-      const selections=multi?bundleSelections:[{itemId:resolvedItem!.id,quantity:input.quantity??1}]
-      await onConfirmSale(selections, input)
+      await onConfirmSale(selections, snapshot)
     } catch (cause) { setPhase('error'); setError(cause instanceof Error ? cause.message : 'The sale was not recorded. Review the details and retry.') }
     finally { confirmingRef.current = false }
   }
