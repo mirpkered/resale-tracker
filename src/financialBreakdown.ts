@@ -11,9 +11,26 @@ export function acquisitionBreakdown(data: TrackerData) {
 }
 
 export interface CashReceivedRow { id:string; title:string; lotId?:string; lotName:string; date:string; grossCents:number; expensesCents:number; receivedCents:number; status:string; source:'sale'|'ledger' }
+function saleLotAttribution(data: TrackerData, itemIds: string[], proceedsUnallocated: boolean) {
+  const itemLots = itemIds.map((id) => data.items.find((item) => item.id === id)?.lotId)
+  const lotIds = new Set(itemLots.filter((id): id is string => Boolean(id)))
+  const hasUnassignedItem = itemLots.some((id) => !id)
+  if (lotIds.size === 1 && !hasUnassignedItem) {
+    const lotId = [...lotIds][0]
+    return { lotId, lotName: data.lots.find((lot) => lot.id === lotId)?.name ?? 'Unassigned lot' }
+  }
+  if (lotIds.size > 1 || hasUnassignedItem) return { lotId: undefined, lotName: proceedsUnallocated ? 'Bundle · proceeds not assigned to one lot' : 'Multiple acquisitions · transaction counted once' }
+  return { lotId: undefined, lotName: 'Unassigned lot' }
+}
 export function cashReceivedBreakdown(data: TrackerData): CashReceivedRow[] {
   const lots = new Map(data.lots.map((lot)=>[lot.id,lot.name]))
-  const saleRows:CashReceivedRow[] = data.sales.filter((sale)=>isFieldConfirmed(sale,'receivedCents')&&receivedCashCents(sale)>0).map((sale:Sale)=>({ id:sale.id,title:sale.itemIds.map((id)=>data.items.find((item)=>item.id===id)?.title??'Item').join(', ')||sale.platform,lotId:sale.lines?.map((line)=>data.items.find((item)=>item.id===line.itemId)?.lotId).find(Boolean)??undefined,lotName:sale.lines?.map((line)=>{const lotId=data.items.find((item)=>item.id===line.itemId)?.lotId;return lotId?lots.get(lotId):undefined}).find(Boolean)??'Unassigned lot',date:sale.date,grossCents:sale.grossCents,expensesCents:sale.feeCents+sale.shippingCents+sale.otherExpenseCents+sale.refundCents,receivedCents:receivedCashCents(sale),status:sale.paymentStatus,source:'sale' }))
+  const saleRows:CashReceivedRow[] = data.sales.filter((sale)=>isFieldConfirmed(sale,'receivedCents')&&receivedCashCents(sale)>0).map((sale:Sale)=>{
+    const itemIds = sale.lines?.length ? sale.lines.map((line) => line.itemId) : sale.itemIds
+    const proceedsUnallocated = sale.lines?.length
+      ? sale.lines.length > 1 && sale.lines.some((line) => line.proceedsCents === undefined)
+      : sale.itemIds.length > 1
+    return { id:sale.id,title:itemIds.map((id)=>data.items.find((item)=>item.id===id)?.title??'Item').join(', ')||sale.platform,...saleLotAttribution(data,itemIds,proceedsUnallocated),date:sale.date,grossCents:sale.grossCents,expensesCents:sale.feeCents+sale.shippingCents+sale.otherExpenseCents+sale.refundCents,receivedCents:receivedCashCents(sale),status:sale.paymentStatus,source:'sale' }
+  })
   const ledgerRows:CashReceivedRow[] = (data.ledgerTransactions??[]).filter((entry)=>['cash_sale','buyback_payout'].includes(entry.type)&&entry.paymentStatus==='confirmed'&&isFieldConfirmed(entry,'receivedCents')&&entry.receivedCents>0).map((entry:LedgerTransaction)=>({id:entry.id,title:entry.platform??entry.type.replaceAll('_',' '),lotId:entry.lotId,lotName:lots.get(entry.lotId??'')??'Unassigned lot',date:entry.date,grossCents:entry.grossCents,expensesCents:entry.feesCents+(entry.shippingCents??0)+entry.expensesCents,receivedCents:entry.receivedCents,status:'confirmed',source:'ledger'}))
   return [...saleRows,...ledgerRows].sort((a,b)=>b.date.localeCompare(a.date))
 }
@@ -22,7 +39,13 @@ export interface PendingRow { id:string; title:string; lotId?:string; lotName:st
 function ledgerExpected(entry:LedgerTransaction) { return entry.fieldVerification?.expectedCents==='unknown'?0:(entry.expectedCents||Math.max(0,entry.grossCents-entry.feesCents-(entry.shippingCents??0)-entry.expensesCents)) }
 export function pendingProceedsBreakdown(data: TrackerData): PendingRow[] {
   const lots=new Map(data.lots.map((lot)=>[lot.id,lot.name]))
-  const sales:PendingRow[]=data.sales.filter((sale)=>sale.paymentStatus==='unpaid'&&isFieldConfirmed(sale,'grossCents')).map((sale)=>({id:sale.id,title:sale.itemIds.map((id)=>data.items.find((item)=>item.id===id)?.title??'Item').join(', ')||sale.platform,lotName:sale.lines?.map((line)=>{const lotId=data.items.find((item)=>item.id===line.itemId)?.lotId;return lotId?lots.get(lotId):undefined}).find(Boolean)??'Unassigned lot',amountCents:Math.max(0,sale.grossCents-sale.feeCents-sale.shippingCents-sale.otherExpenseCents-sale.refundCents),status:'awaiting payment',detail:`${sale.platform} · expected net; not received cash`,source:'sale'}))
+  const sales:PendingRow[]=data.sales.filter((sale)=>sale.paymentStatus==='unpaid'&&isFieldConfirmed(sale,'grossCents')).map((sale)=>{
+    const itemIds = sale.lines?.length ? sale.lines.map((line) => line.itemId) : sale.itemIds
+    const proceedsUnallocated = sale.lines?.length
+      ? sale.lines.length > 1 && sale.lines.some((line) => line.proceedsCents === undefined)
+      : sale.itemIds.length > 1
+    return {id:sale.id,title:itemIds.map((id)=>data.items.find((item)=>item.id===id)?.title??'Item').join(', ')||sale.platform,...saleLotAttribution(data,itemIds,proceedsUnallocated),amountCents:Math.max(0,sale.grossCents-sale.feeCents-sale.shippingCents-sale.otherExpenseCents-sale.refundCents),status:'awaiting payment',detail:`${sale.platform} · expected net; not received cash`,source:'sale'}
+  })
   const ledger:PendingRow[]=(data.ledgerTransactions??[]).filter((entry)=>entry.type==='pending_offer'||(['cash_sale','buyback_payout'].includes(entry.type)&&entry.paymentStatus!=='confirmed')).map((entry)=>({id:entry.id,title:entry.platform??entry.type.replaceAll('_',' '),lotId:entry.lotId,lotName:lots.get(entry.lotId??'')??'Unassigned lot',amountCents:ledgerExpected(entry),status:entry.paymentStatus==='pending'?'pending':'awaiting payment',detail:entry.notes??entry.type.replaceAll('_',' '),source:'ledger' as const})).filter((row)=>row.amountCents>0)
   return [...sales,...ledger].sort((a,b)=>a.title.localeCompare(b.title))
 }
@@ -33,11 +56,11 @@ export function realizedProfitBreakdown(data: TrackerData): ProfitRow[] {
   for(const sale of data.sales.filter((entry)=>entry.status==='completed'&&entry.paymentStatus!=='unpaid'&&isFieldConfirmed(entry,'receivedCents'))){
     const lines=sale.lines??[]
     const allCostsConfirmed=lines.length?lines.every((line)=>isFieldConfirmed(data.items.find((item)=>item.id===line.itemId)??{},'costCents')):sale.itemIds.every((id)=>isFieldConfirmed(data.items.find((item)=>item.id===id)??{},'costCents'))
-    const proceedsAllocated=!lines.length||lines.every((line)=>line.proceedsCents!==undefined)
+    const proceedsAllocated=lines.length?lines.every((line)=>line.proceedsCents!==undefined):sale.itemIds.length<=1
     const proceeds=lines.length&&proceedsAllocated?lines.reduce((sum,line)=>sum+lineNetProceedsCents(sale,line),0):saleNetCents(sale)
     const cost=lines.length?lines.reduce((sum,line)=>sum+retainedCostCents(line),0):sale.itemIds.reduce((sum,id)=>sum+(data.items.find((item)=>item.id===id)?.costCents??0),0)
     const itemIds=lines.map((line)=>line.itemId).concat(sale.itemIds),lotIds=new Set(itemIds.map((id)=>data.items.find((item)=>item.id===id)?.lotId).filter((id):id is string=>Boolean(id))),lotId=lotIds.size===1?[...lotIds][0]:undefined
-    const unallocatedBundle=!proceedsAllocated
+    const unallocatedBundle=!proceedsAllocated&&(lines.length>1||sale.itemIds.length>1)
     rows.push({id:sale.id,title:itemIds.map((id)=>data.items.find((item)=>item.id===id)?.title??'Item').filter((title,index,array)=>array.indexOf(title)===index).join(', ')||sale.platform,lotId,lotName:lotId?data.lots.find((lot)=>lot.id===lotId)?.name??'Unassigned lot':unallocatedBundle?'Bundle · proceeds unallocated across lots':'Unassigned lot',proceedsCents:proceeds,expenseCents:sale.feeCents+sale.shippingCents+sale.otherExpenseCents+sale.refundCents,costCents:cost,profitCents:allCostsConfirmed&&!unallocatedBundle?proceeds-cost:null,note:unallocatedBundle?'Bundle total and expenses are recorded once; item-level proceeds are unallocated, so profit is not assigned to individual items or lots':allCostsConfirmed?'Confirmed sale and allocated costs':'Cost basis is incomplete; excluded from confirmed realized profit',complete:allCostsConfirmed&&!unallocatedBundle})
   }
   for(const entry of data.ledgerTransactions??[]){

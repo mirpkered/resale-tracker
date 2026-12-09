@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { InventoryItem, TrackerData } from './domain'
 import { getMetrics } from './domain'
-import { itemSales, PRIMARY_NAVIGATION, realizedLotProfitCents, sortLotInventoryItems, summarizeLot } from './lotView'
+import { itemSales, PRIMARY_NAVIGATION, realizedLotProfitCents, remainingAcquisitionCost, sortLotInventoryItems, summarizeLot } from './lotView'
 
 const sampleInventory = (): TrackerData => {
   const items = [
@@ -162,6 +162,73 @@ describe('lot-first inventory view', () => {
     expect(details.proceedsAllocated).toBe(false)
     expect(summarizeLot(data, data.lots[0]).cashReceivedCents).toBe(950)
     expect(realizedLotProfitCents(data, 'lot-a')).toBe(0)
+  })
+
+  it('associates a three-item unallocated bundle only with its explicit lines across lots', () => {
+    const data = sampleInventory()
+    const secondLot = { id: 'lot-b', name: 'Second synthetic lot', date: '2026-10-02', source: 'Synthetic', purchaseCents: 300, expensesCents: 0 }
+    data.lots.push(secondLot)
+    data.items[2].lotId = secondLot.id
+    const sale = { id: 'synthetic-three-item-bundle', date: '2026-11-30', platform: 'Vinted', grossCents: 900, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid' as const, receivedCents: 900, refundCents: 0, creditCents: 0, itemIds: ['item-a', 'item-b', 'item-c'], lines: ['item-a', 'item-b', 'item-c'].map((itemId) => ({ itemId, quantity: 1, allocatedCostCents: 300 })), status: 'completed' as const }
+    data.sales.push(sale)
+
+    for (const id of sale.itemIds) expect(itemSales(data, data.items.find((item) => item.id === id)!)).toMatchObject([{ grossCents: 900, quantity: 1, proceedsAllocated: false }])
+    expect(itemSales(data, { ...data.items[0], id: 'unrelated-same-lot' })).toEqual([])
+    expect(itemSales(data, { ...data.items[2], id: 'unrelated-other-lot', lotId: secondLot.id })).toEqual([])
+    expect(itemSales(data, { ...data.items[0], id: 'unrelated-no-history', lotId: null })).toEqual([])
+    expect(summarizeLot(data, data.lots[0])).toMatchObject({ sold: 2, grossConfirmedSalesCents: 0, cashReceivedCents: 0 })
+    expect(summarizeLot(data, secondLot)).toMatchObject({ sold: 1, grossConfirmedSalesCents: 0, cashReceivedCents: 0 })
+    expect(getMetrics(data).netCashProceedsCents).toBe(900)
+    expect(getMetrics(data).realizedItemProfitCents).toBe(0)
+  })
+
+  it('keeps simultaneous bundles, allocations, and unallocated amounts specific to each item', () => {
+    const data = sampleInventory()
+    data.sales = [
+      { id: 'synthetic-bundle-9', date: '2026-11-30', platform: 'Vinted', grossCents: 900, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 900, refundCents: 0, creditCents: 0, itemIds: ['item-a', 'item-b'], lines: [{ itemId: 'item-a', quantity: 1, allocatedCostCents: 300 }, { itemId: 'item-b', quantity: 1, allocatedCostCents: 300 }], status: 'completed' },
+      { id: 'synthetic-bundle-5', date: '2026-12-01', platform: 'Vinted', grossCents: 500, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 500, refundCents: 0, creditCents: 0, itemIds: ['item-c'], lines: [{ itemId: 'item-c', quantity: 1, allocatedCostCents: 300, proceedsCents: 500 }], status: 'completed' },
+    ]
+    expect(itemSales(data, data.items[0]).map(({ sale, grossCents, proceedsAllocated }) => ({ id: sale.id, grossCents, proceedsAllocated }))).toEqual([{ id: 'synthetic-bundle-9', grossCents: 900, proceedsAllocated: false }])
+    expect(itemSales(data, data.items[1]).map(({ sale }) => sale.id)).toEqual(['synthetic-bundle-9'])
+    expect(itemSales(data, data.items[2]).map(({ sale, grossCents, proceedsAllocated }) => ({ id: sale.id, grossCents, proceedsAllocated }))).toEqual([{ id: 'synthetic-bundle-5', grossCents: 500, proceedsAllocated: true }])
+    expect(itemSales(data, { ...data.items[0], id: 'missing-association' })).toEqual([])
+  })
+
+  it('rejects missing item identifiers and reports net sold quantity after partial returns', () => {
+    const data = sampleInventory()
+    data.sales = [{ id: 'synthetic-partial-sale', date: '2026-11-30', platform: 'Vinted', grossCents: 800, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 800, refundCents: 0, creditCents: 0, itemIds: [], lines: [{ itemId: undefined as unknown as string, quantity: 1, allocatedCostCents: 300 }, { itemId: 'item-a', quantity: 2, returnedQuantity: 1, allocatedCostCents: 600, proceedsCents: 800 }], status: 'completed' }]
+    expect(itemSales(data, data.items[0]).map(({ quantity }) => quantity)).toEqual([1])
+    expect(itemSales(data, data.items[1])).toEqual([])
+    expect(itemSales(data, { ...data.items[0], id: undefined as unknown as string })).toEqual([])
+  })
+
+  it('does not let a missing external identifier match an unrelated imported transaction', () => {
+    const data = sampleInventory(), item = { ...data.items[0], id: 'missing-external-id', externalId: undefined }
+    data.items.push(item)
+    data.ledgerTransactions = [{ id: 'synthetic-malformed-ledger', externalSource: 'synthetic', externalId: 'synthetic-malformed-ledger', type: 'cash_sale', date: '2026-11-30', grossCents: 900, feesCents: 0, expensesCents: 0, receivedCents: 900, creditCents: 0, expectedCents: 0, paymentStatus: 'confirmed', itemExternalIds: [undefined as unknown as string], itemQuantities: [1], saleAllocatedCostCents: [300], fieldVerification: { receivedCents: 'confirmed' } }]
+    expect(itemSales(data, item)).toEqual([])
+    expect(remainingAcquisitionCost(data, item)).toBe(300)
+    expect(getMetrics(data).remainingInventoryCostCents).toBe(getMetrics({ ...data, ledgerTransactions: [] }).remainingInventoryCostCents)
+  })
+
+  it('continues to match legacy line-less sales only through explicit itemIds', () => {
+    const data = sampleInventory()
+    data.sales = [{ id: 'synthetic-legacy-sale', date: '2026-11-30', platform: 'Local Sale', grossCents: 400, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 400, refundCents: 0, creditCents: 0, itemIds: ['item-a'], status: 'completed' }]
+    expect(itemSales(data, data.items[0])).toMatchObject([{ grossCents: 400, quantity: 1, proceedsAllocated: true }])
+    expect(itemSales(data, data.items[1])).toEqual([])
+  })
+
+  it('keeps proceeds unallocated for legacy multi-item sales without line allocations', () => {
+    const data = sampleInventory(), secondLot = { id: 'legacy-lot-b', name: 'Legacy second lot', date: '2026-10-02', source: 'Synthetic', purchaseCents: 300, expensesCents: 0 }
+    data.lots.push(secondLot)
+    data.items[2].lotId = secondLot.id
+    data.sales = [{ id: 'synthetic-legacy-bundle', date: '2026-11-30', platform: 'Vinted', grossCents: 900, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 900, refundCents: 0, creditCents: 0, itemIds: ['item-a', 'item-c'], status: 'completed' }]
+    expect(itemSales(data, data.items[0])).toMatchObject([{ grossCents: 900, proceedsAllocated: false }])
+    expect(itemSales(data, data.items[2])).toMatchObject([{ grossCents: 900, proceedsAllocated: false }])
+    expect(itemSales(data, data.items[1])).toEqual([])
+    expect(summarizeLot(data, data.lots[0])).toMatchObject({ sold: 1, grossConfirmedSalesCents: 0, cashReceivedCents: 0 })
+    expect(summarizeLot(data, secondLot)).toMatchObject({ sold: 1, grossConfirmedSalesCents: 0, cashReceivedCents: 0 })
+    expect(getMetrics(data).netCashProceedsCents).toBe(900)
   })
 
   it('keeps a historical suggested price out of confirmed asking value and cash proceeds', () => {

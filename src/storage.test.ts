@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sampleFixture } from './test-fixtures'
 import { adoptRemoteDocument, BrowserStorageError, discardLocalAndLoadRemote, exportLocalBackup, exportPendingBatch, isWorkspaceDirty, loadWorkspace, migrateRecoveryBackupsToIndexedDb, parseLocalBackup, parseRemoteDocument, preserveLocalRecoveryBackup, RECOVERY_BACKUP_KEY, receiveRemoteDocument, createEmptyWorkspace, withLocalData, WORKSPACE_KEY, blankData, saveWorkspace } from './storage'
 import { getMetrics } from './domain'
+import { itemSales } from './lotView'
 import type { ItemStatus } from './domain'
 
 class MemoryStorage {
@@ -184,6 +185,19 @@ describe('browser storage adapter', () => {
     expect(getMetrics(restored.workspace.data).purchaseInvestmentCents).toBe(2300)
     expect(getMetrics(restored.workspace.data).netCashProceedsCents).toBe(0)
     expect(getMetrics(restored.workspace.data).overallCashPositionCents).toBe(-2300)
+  })
+  it('preserves explicit bundle membership through cloud hydration and reload', () => {
+    const data=blankData(),firstLot={id:'bundle-lot-a',name:'Synthetic lot A',date:'2026-11-01',source:'Synthetic',purchaseCents:300,expensesCents:0},secondLot={id:'bundle-lot-b',name:'Synthetic lot B',date:'2026-11-02',source:'Synthetic',purchaseCents:100,expensesCents:0}
+    const items=['bundle-item-a','bundle-item-b','bundle-item-c','unrelated-item'].map((id,index)=>({id,title:`Synthetic ${id}`,category:'DVD',quantity:index<3?0:1,originalQuantity:1,lotId:index===2?secondLot.id:firstLot.id,costCents:100,askingCents:0,platform:'Vinted',status:(index<3?'completed':'acquired') as ItemStatus}))
+    data.lots=[firstLot,secondLot];data.items=items
+    data.sales=[{id:'synthetic-cloud-bundle',date:'2026-11-30',platform:'Vinted',grossCents:900,feeCents:0,shippingCents:0,otherExpenseCents:0,paymentStatus:'paid',receivedCents:900,refundCents:0,creditCents:0,itemIds:items.slice(0,3).map(item=>item.id),lines:items.slice(0,3).map(item=>({itemId:item.id,quantity:1,allocatedCostCents:100})),status:'completed'}]
+    const remote=parseRemoteDocument(snapshot(50,data))
+    const hydrated=receiveRemoteDocument(createEmptyWorkspace(),snapshot(50,data)).workspace
+    const reloaded=parseRemoteDocument(snapshot(hydrated.baseRevision,hydrated.data))
+    for(const item of reloaded.data.items.slice(0,3))expect(itemSales(reloaded.data,item)).toMatchObject([{grossCents:900,proceedsAllocated:false}])
+    expect(itemSales(reloaded.data,reloaded.data.items[3])).toEqual([])
+    expect(remote.data.sales[0].itemIds).toEqual(items.slice(0,3).map(item=>item.id))
+    expect(getMetrics(reloaded.data).netCashProceedsCents).toBe(900)
   })
   it('accepts explicitly rounded item costs while preserving the lot cash investment', () => {
     const lot = { id:'rounding-lot', name:'Rounding test', date:'2026-11-07', source:'Test source', purchaseCents:100, expensesCents:0, allocationRoundingAdjustmentCents:2 }

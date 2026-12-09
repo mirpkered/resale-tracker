@@ -1,4 +1,4 @@
-const CACHE = 'resale-tracker-shell-v4';
+const CACHE = 'resale-tracker-shell-v5';
 const BASE = new URL('.', self.registration.scope).pathname;
 
 self.addEventListener('install', (event) => {

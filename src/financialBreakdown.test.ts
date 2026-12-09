@@ -24,6 +24,29 @@ describe('dashboard financial detail selectors',()=>{
     expect(position.lots.find((row)=>row.lot.id==='lot-b')?.summary.estimatedInvestment).toBe(true)
     expect(position.estimatedAcquisitionCents).toBe(2000)
   })
+  it('keeps a confirmed multi-lot bundle in one cash row without assigning it to the first lot',()=>{
+    const data=fixture(),second={id:'second-item',title:'Synthetic second lot item',category:'DVD',quantity:0,originalQuantity:1,lotId:'lot-b',costCents:200,askingCents:0,platform:'Vinted',status:'completed' as const}
+    data.items.push(second)
+    data.ledgerTransactions=[]
+    data.sales=[{id:'cross-lot-bundle',date:'2026-11-30',platform:'Vinted',grossCents:900,feeCents:0,shippingCents:0,otherExpenseCents:0,paymentStatus:'paid',receivedCents:900,refundCents:0,creditCents:0,itemIds:['item-a',second.id],lines:[{itemId:'item-a',quantity:1,allocatedCostCents:400},{itemId:second.id,quantity:1,allocatedCostCents:200}],status:'completed'}]
+    const cash=cashReceivedBreakdown(data),row=cash[0],metrics=getMetrics(data),position=cashPositionBreakdown(data),profit=realizedProfitBreakdown(data)
+    expect(cash).toHaveLength(1)
+    expect(row).toMatchObject({id:'cross-lot-bundle',lotId:undefined,lotName:'Bundle · proceeds not assigned to one lot',grossCents:900,receivedCents:900})
+    expect(cash.reduce((sum,entry)=>sum+entry.receivedCents,0)).toBe(metrics.netCashProceedsCents)
+    expect(position.unassignedAdjustmentCents).toBe(900)
+    expect(profit).toMatchObject([{id:'cross-lot-bundle',lotId:undefined,proceedsCents:900,profitCents:null,complete:false}])
+
+    data.sales[0].paymentStatus='unpaid'
+    data.sales[0].receivedCents=0
+    const pending=pendingProceedsBreakdown(data)
+    expect(pending).toMatchObject([{id:'cross-lot-bundle',lotId:undefined,lotName:'Bundle · proceeds not assigned to one lot',amountCents:900}])
+  })
+  it('keeps legacy multi-item sale shares unknown in financial detail',()=>{
+    const data=fixture();data.items.push({...data.items[0],id:'legacy-second-item',title:'Synthetic legacy bundle item',lotId:'lot-b',costCents:200})
+    data.sales=[{id:'synthetic-legacy-bundle',date:'2026-11-30',platform:'Vinted',grossCents:900,feeCents:0,shippingCents:0,otherExpenseCents:0,paymentStatus:'paid',receivedCents:900,refundCents:0,creditCents:0,itemIds:['item-a','legacy-second-item'],status:'completed'}]
+    expect(cashReceivedBreakdown(data)[0]).toMatchObject({id:'synthetic-legacy-bundle',lotId:undefined,lotName:'Bundle · proceeds not assigned to one lot',receivedCents:900})
+    expect(realizedProfitBreakdown(data)[0]).toMatchObject({id:'synthetic-legacy-bundle',lotId:undefined,lotName:'Bundle · proceeds unallocated across lots',profitCents:null,complete:false})
+  })
   it('handles empty financial collections',()=>{
     const empty:TrackerData={lots:[],items:[],sales:[],expenses:[],credit:[],platforms:[]}
     expect(cashReceivedBreakdown(empty)).toEqual([])

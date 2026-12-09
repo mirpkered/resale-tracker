@@ -100,7 +100,7 @@ export function summarizeLot(data: TrackerData, lot: PurchaseLot): LotSummary {
         sold += lines.filter((line) => itemIds.has(line.itemId)).reduce((sum, line) => sum + Math.max(0, line.quantity - (line.returnedQuantity ?? 0)), 0)
         // Count the transaction total once at lot level only when every item
         // belongs to that same lot. Cross-lot shares remain unallocated.
-        if (saleLotIds.size === 1 && saleLotIds.has(lot.id)) {
+        if (saleLotIds.size === 1 && saleLotIds.has(lot.id) && lines.every((line) => data.items.find((item) => item.id === line.itemId)?.lotId === lot.id)) {
           if (sale.paymentStatus !== 'unpaid' && isFieldConfirmed(sale, 'grossCents')) grossConfirmedSalesCents += sale.grossCents
           if (isFieldConfirmed(sale, 'receivedCents')) cashReceivedCents += receivedCashCents(sale)
         }
@@ -119,8 +119,20 @@ export function summarizeLot(data: TrackerData, lot: PurchaseLot): LotSummary {
       const linked = sale.itemIds.filter((id) => itemIds.has(id))
       if (!linked.length) continue
       sold += linked.length
-      if (sale.paymentStatus !== 'unpaid' && isFieldConfirmed(sale, 'grossCents')) grossConfirmedSalesCents += allocateCents(sale.grossCents, sale.itemIds.map(() => 1)).filter((_, index) => itemIds.has(sale.itemIds[index])).reduce((a, b) => a + b, 0)
-      if (isFieldConfirmed(sale, 'receivedCents')) cashReceivedCents += allocateCents(receivedCashCents(sale), sale.itemIds.map(() => 1)).filter((_, index) => itemIds.has(sale.itemIds[index])).reduce((a, b) => a + b, 0)
+      const legacyBundle = sale.itemIds.length > 1
+      if (legacyBundle) {
+        const saleLotIds = new Set(sale.itemIds.map((id) => data.items.find((item) => item.id === id)?.lotId).filter((id): id is string => Boolean(id)))
+        // Old multi-item records lack per-item proceeds. A total can be
+        // attributed once when every item belongs to this lot; cross-lot
+        // totals stay unassigned instead of being split by an invented rule.
+        if (saleLotIds.size === 1 && saleLotIds.has(lot.id) && sale.itemIds.every((id) => data.items.find((item) => item.id === id)?.lotId === lot.id)) {
+          if (sale.paymentStatus !== 'unpaid' && isFieldConfirmed(sale, 'grossCents')) grossConfirmedSalesCents += sale.grossCents
+          if (isFieldConfirmed(sale, 'receivedCents')) cashReceivedCents += receivedCashCents(sale)
+        }
+        continue
+      }
+      if (sale.paymentStatus !== 'unpaid' && isFieldConfirmed(sale, 'grossCents')) grossConfirmedSalesCents += sale.grossCents
+      if (isFieldConfirmed(sale, 'receivedCents')) cashReceivedCents += receivedCashCents(sale)
     }
   }
   const ledger = ledgerLotAmounts(data, lot.id, externalIds)
@@ -137,15 +149,24 @@ export function summarizeLot(data: TrackerData, lot: PurchaseLot): LotSummary {
 export interface ItemSaleRecord { sale: Sale; grossCents: number; quantity: number; proceedsAllocated: boolean }
 
 export function itemSales(data: TrackerData, item: InventoryItem): ItemSaleRecord[] {
+  if (!item.id) return []
   const recorded = data.sales.flatMap((sale) => {
     const lines = sale.lines ?? []
     const lineIndexes = lines.map((line, index) => line.itemId === item.id ? index : -1).filter((index) => index >= 0)
-    const unallocatedBundle = lines.length > 1 && lines.some((line) => line.proceedsCents === undefined)
+    // Explicit sale lines are authoritative. In particular, never use the
+    // bundle's nonzero total as evidence that an unrelated item matched it.
+    if (lines.length ? lineIndexes.length === 0 : !sale.itemIds.includes(item.id)) return []
+    const unallocatedBundle = lines.length
+      ? lines.length > 1 && lines.some((line) => line.proceedsCents === undefined)
+      : sale.itemIds.length > 1
     const gross = unallocatedBundle ? sale.grossCents : lineIndexes.reduce((sum, index) => sum + (grossForLine(sale, index) ?? 0), 0)
-    if (gross || sale.itemIds.includes(item.id)) return [{ sale, grossCents: lines.length ? gross : saleGrossForItem(sale, item.id), quantity: lines.filter((line) => line.itemId === item.id).reduce((sum, line) => sum + line.quantity, 0) || 1, proceedsAllocated: !unallocatedBundle }]
-    return []
+    const quantity = lines.length
+      ? lineIndexes.reduce((sum, index) => sum + Math.max(0, lines[index].quantity - (lines[index].returnedQuantity ?? 0)), 0)
+      : 1
+    return [{ sale, grossCents: lines.length || unallocatedBundle ? gross : saleGrossForItem(sale, item.id), quantity, proceedsAllocated: !unallocatedBundle }]
   })
   const migrated = (data.ledgerTransactions ?? []).flatMap((entry) => {
+    if (!item.externalId) return []
     const index = entry.itemExternalIds?.findIndex((id) => id === item.externalId) ?? -1
     if (index < 0 || !['cash_sale', 'buyback_payout'].includes(entry.type)) return []
     const quantities = entry.itemQuantities ?? entry.itemExternalIds?.map(() => 1) ?? []
@@ -165,7 +186,7 @@ export function itemSales(data: TrackerData, item: InventoryItem): ItemSaleRecor
 export function remainingAcquisitionCost(data: TrackerData, item: InventoryItem): number {
   const priorSales = data.sales.flatMap((sale) => sale.lines ?? []).filter((line) => line.itemId === item.id).reduce((sum, line) => sum + retainedCostCents(line), 0)
   const priorLedger = (data.ledgerTransactions ?? []).reduce((sum: number, entry: LedgerTransaction) => {
-    const index = entry.itemExternalIds?.findIndex((id) => id === item.externalId) ?? -1
+    const index = item.externalId ? entry.itemExternalIds?.findIndex((id) => id === item.externalId) ?? -1 : -1
     return sum + (index >= 0 ? entry.saleAllocatedCostCents?.[index] ?? 0 : 0)
   }, 0)
   return Math.max(0, item.costCents - priorSales - priorLedger)
