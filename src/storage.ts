@@ -268,7 +268,7 @@ export async function migrateRecoveryBackupsToIndexedDb(): Promise<boolean> {
     const retained = newestRecoveryRows(combined)
     await addAndRotateRecoveryRows(db, retained)
     const verified = await readRecoveryRows(db)
-    if (verified.length !== retained.length || retained.some((row) => !verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, row.backup)))) throw new Error('The retained recovery copies could not be fully verified in the new archive.')
+    if (verified.length > MAX_RECOVERY_BACKUPS || retained.some((row) => !verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, row.backup)))) throw new Error('The retained recovery copies could not be fully verified in the new archive.')
     // Only remove the legacy copy after transactional write and read-back verification.
     localStorage.removeItem(RECOVERY_BACKUP_KEY)
     return true
@@ -283,8 +283,7 @@ async function preserveRecoveryInIndexedDb(backup: LocalRecoveryBackup): Promise
     const duplicate = rows.find((row) => sameRecoveryPoint(row.backup, backup))
     if (duplicate) return duplicate.backup
     const row = { key: archiveKey(backup), backup }
-    const next = [...rows, row]
-    const retained = newestRecoveryRows(next)
+    const retained = newestRecoveryRows([...rows, row])
     if (!retained.some((entry) => entry.key === row.key)) throw new Error('This recovery snapshot is older than the five newest snapshots and was not added.')
     await addAndRotateRecoveryRows(db, [row])
     const verified = await readRecoveryRows(db)
