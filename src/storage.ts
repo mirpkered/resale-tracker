@@ -13,6 +13,8 @@ export interface RemoteDocument { schemaVersion: '2.0'; revision: number; update
 export interface LocalWorkspace { data: TrackerData; baseRevision: number; baseline?: string; pendingBatch?: PendingBatchMetadata; remoteCandidate?: string; lastConfirmedAt?: string; recoveryRequired?: boolean; unreadableLocalData?: boolean }
 export interface LocalBackup { format: 'resale-tracker-local-backup'; schemaVersion: '1.0'; exportedAt: string; data: TrackerData }
 export interface LocalRecoveryBackup { format: 'resale-tracker-recovery-backup'; schemaVersion: '1.0'; savedAt: string; reason: string; workspace: LocalWorkspace }
+export interface RecoveryArchiveEntry { key: string; backup: LocalRecoveryBackup }
+export interface RecoveryArchiveExport { format: 'resale-tracker-recovery-archive'; schemaVersion: '1.0'; exportedAt: string; backups: LocalRecoveryBackup[] }
 export const blankData = (): TrackerData => ({ lots: [], items: [], sales: [], expenses: [], credit: [], platforms: [] })
 const serialize = (data: TrackerData) => JSON.stringify(data)
 
@@ -284,6 +286,51 @@ export async function preserveLocalRecoveryBackup(workspace: LocalWorkspace, rea
   catch (error) {
     if (typeof indexedDB !== 'undefined') throw error instanceof BrowserStorageError ? error : new BrowserStorageError(error instanceof Error ? error.message : 'Could not preserve a recoverable copy.', isQuotaException(error), { cause: error })
     return preserveRecoveryInLocalStorage(backup)
+  }
+}
+export async function listLocalRecoveryBackups(): Promise<RecoveryArchiveEntry[]> {
+  const legacy = parseLegacyRecoveryBackups().map((backup) => ({ key: archiveKey(backup), backup }))
+  if (typeof indexedDB === 'undefined') return legacy.sort((a, b) => a.backup.savedAt.localeCompare(b.backup.savedAt))
+  const db = await openRecoveryDatabase()
+  try {
+    const stored = await readRecoveryRows(db)
+    const combined = [...stored]
+    for (const old of legacy) if (!combined.some((row) => sameRecoveryPoint(row.backup, old.backup))) combined.push(old)
+    return combined.sort((a, b) => a.backup.savedAt.localeCompare(b.backup.savedAt))
+  } finally { db.close() }
+}
+export function exportRecoveryArchive(backups: LocalRecoveryBackup[], exportedAt = new Date().toISOString()): RecoveryArchiveExport {
+  return { format: 'resale-tracker-recovery-archive', schemaVersion: '1.0', exportedAt, backups: backups.map((backup) => recoveryBackup(backup.workspace, backup.reason, backup.savedAt)) }
+}
+export async function removeLocalRecoveryBackup(entry: RecoveryArchiveEntry): Promise<void> {
+  if (typeof indexedDB !== 'undefined') {
+    const db = await openRecoveryDatabase()
+    try {
+      const rows = await readRecoveryRows(db)
+      const matching = rows.filter((row) => row.key === entry.key || sameRecoveryPoint(row.backup, entry.backup))
+      if (matching.length) {
+        await new Promise<void>((resolve, reject) => {
+          let tx: IDBTransaction
+          try { tx = db.transaction(RECOVERY_STORE_NAME, 'readwrite') } catch (error) { reject(error); return }
+          const store = tx.objectStore(RECOVERY_STORE_NAME)
+          for (const row of matching) store.delete(row.key)
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => reject(tx.error ?? new Error('Could not remove the selected recovery copy.'))
+          tx.onabort = () => reject(tx.error ?? new Error('Recovery-copy removal was interrupted.'))
+        })
+        const verified = await readRecoveryRows(db)
+        if (verified.some((row) => row.key === entry.key || sameRecoveryPoint(row.backup, entry.backup))) throw new Error('The selected recovery copy could not be verified as removed.')
+      }
+    } finally { db.close() }
+  }
+  const legacy = parseLegacyRecoveryBackups()
+  const remaining = legacy.filter((backup) => !sameRecoveryPoint(backup, entry.backup))
+  if (remaining.length !== legacy.length) {
+    try {
+      if (remaining.length) localStorage.setItem(RECOVERY_BACKUP_KEY, JSON.stringify(remaining))
+      else localStorage.removeItem(RECOVERY_BACKUP_KEY)
+    } catch (error) { throw new BrowserStorageError('The selected recovery copy could not be removed from local storage; its contents remain available.', isQuotaException(error), { cause: error }) }
+    if (parseLegacyRecoveryBackups().some((backup) => sameRecoveryPoint(backup, entry.backup))) throw new Error('The selected legacy recovery copy could not be verified as removed.')
   }
 }
 export function adoptRemoteDocument(text: string, options: { persist?: boolean } = {}): LocalWorkspace {
