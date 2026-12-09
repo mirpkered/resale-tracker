@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, Archive, ArrowDownToLine, ArrowLeft, ArrowUpRight, Check, CircleHelp, ClipboardCheck, ClipboardList, Coins, FilePlus2, Home, Layers3, Mic, Moon, Plus, Search, Settings2, ShoppingBag, Sun, Tag, Trash2, Upload, WalletCards, X } from 'lucide-react'
 import type { CashExpense, InventoryItem, ItemStatus, LedgerTransaction, PurchaseLot, Sale, TrackerData } from '../domain'
 import { ACTIVE_STATUSES, allocateCents, dollarsToCents, formatMoney, getMetrics, importPreview, isFieldConfirmed, parseImportText, purchaseGroupTotals, receivedCashCents, retainedCostCents, saleNetCents, STATUS_LABELS, transitionStatus } from '../domain'
@@ -349,8 +349,8 @@ function MonthlyReport({data}:{data:TrackerData}){
 }
 function RecoveryArchiveManager(){
   const [entries,setEntries]=useState<RecoveryArchiveEntry[]>([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[exportedKeys,setExportedKeys]=useState<string[]>([]),[saved,setSaved]=useState(false),[notice,setNotice]=useState('')
-  const reload=async()=>{setLoading(true);setError('');try{const next=await listLocalRecoveryBackups();setEntries(next);if(next.some((entry)=>!exportedKeys.includes(entry.key)))setSaved(false)}catch(cause){setError(cause instanceof Error?cause.message:'Could not read the local recovery archive. Existing copies were left untouched.')}finally{setLoading(false)}}
-  useEffect(()=>{void reload()},[])
+  const reload=useCallback(async()=>{setLoading(true);setError('');try{const next=await listLocalRecoveryBackups();setEntries(next);if(next.some((entry)=>!exportedKeys.includes(entry.key)))setSaved(false)}catch(cause){setError(cause instanceof Error?cause.message:'Could not read the local recovery archive. Existing copies were left untouched.')}finally{setLoading(false)}},[exportedKeys])
+  useEffect(()=>{void reload()},[reload])
   const exportArchive=async()=>{
     try{
       const latest=await listLocalRecoveryBackups();setEntries(latest)
