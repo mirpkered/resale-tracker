@@ -181,15 +181,29 @@ function readRecoveryRows(db: IDBDatabase): Promise<RecoveryRow[]> {
     tx.onabort = () => reject(tx.error ?? new Error('The recovery archive read was interrupted.'))
   })
 }
-function writeRecoveryRows(db: IDBDatabase, rows: RecoveryRow[]): Promise<void> {
-  return Promise.all(rows.map(encodeRecoveryRow)).then((storedRows) => new Promise((resolve, reject) => {
+function addAndRotateRecoveryRows(db: IDBDatabase, additions: RecoveryRow[]): Promise<void> {
+  return Promise.all(additions.map(encodeRecoveryRow)).then((storedAdditions) => new Promise((resolve, reject) => {
     let tx: IDBTransaction
     try { tx = db.transaction(RECOVERY_STORE_NAME, 'readwrite') } catch (error) { reject(error); return }
-    const store = tx.objectStore(RECOVERY_STORE_NAME)
-    for (const row of storedRows) store.put(row)
+    const store = tx.objectStore(RECOVERY_STORE_NAME), request = store.getAll()
+    request.onsuccess = () => {
+      try {
+        const existing = request.result as StoredRecoveryRow[]
+        const byKey = new Map(existing.map((row) => [row.key, row]))
+        for (const row of storedAdditions) byKey.set(row.key, row)
+        // Recovery keys begin with their ISO savedAt timestamp. Sorting and
+        // pruning inside this read-write transaction prevents tabs from
+        // rotating based on stale reads and losing each other's new snapshot.
+        const retained = [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key)).slice(-MAX_RECOVERY_BACKUPS)
+        const retainedKeys = new Set(retained.map((row) => row.key))
+        for (const row of existing) if (!retainedKeys.has(row.key)) store.delete(row.key)
+        for (const row of storedAdditions) if (retainedKeys.has(row.key)) store.put(row)
+      } catch (error) { try { tx.abort() } catch { /* The transaction may already be aborting. */ } reject(error) }
+    }
+    request.onerror = () => { try { tx.abort() } catch { /* The transaction may already be aborting. */ } reject(request.error ?? new Error('Could not read the recovery archive for rotation.')) }
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('Could not save the local recovery archive.'))
-    tx.onabort = () => reject(tx.error ?? new Error('The recovery archive write was interrupted.'))
+    tx.onerror = () => reject(tx.error ?? new Error('Could not rotate the local recovery archive.'))
+    tx.onabort = () => reject(tx.error ?? new Error('The recovery archive rotation was interrupted.'))
   }))
 }
 async function encodeRecoveryRow(row: RecoveryRow): Promise<StoredRecoveryRow> {
@@ -222,6 +236,13 @@ function archiveKey(backup: LocalRecoveryBackup): string {
   const baseline = backup.workspace.baseline ? JSON.parse(backup.workspace.baseline) as TrackerData : backup.workspace.data
   return `${backup.savedAt}:${backup.reason}:${backup.workspace.baseRevision}:${fingerprint(backup.workspace.data)}:${fingerprint(baseline)}:${backup.workspace.pendingBatch?.batchId ?? ''}`
 }
+function oldestFirst(a: RecoveryRow, b: RecoveryRow): number {
+  const byDate = a.backup.savedAt.localeCompare(b.backup.savedAt)
+  return byDate || a.key.localeCompare(b.key)
+}
+function newestRecoveryRows(rows: RecoveryRow[]): RecoveryRow[] {
+  return [...rows].sort(oldestFirst).slice(-MAX_RECOVERY_BACKUPS)
+}
 function parseLegacyRecoveryBackups(): LocalRecoveryBackup[] {
   const raw = localStorage.getItem(RECOVERY_BACKUP_KEY)
   if (!raw) return []
@@ -244,10 +265,10 @@ export async function migrateRecoveryBackupsToIndexedDb(): Promise<boolean> {
     const stored = await readRecoveryRows(db)
     const combined = [...stored]
     for (const old of legacy) if (!combined.some((row) => sameRecoveryPoint(row.backup, old))) combined.push({ key: archiveKey(old), backup: old })
-    if (combined.length > MAX_RECOVERY_BACKUPS) throw new Error('There are more distinct legacy recovery copies than the archive can accept. Existing copies were left untouched; download a private backup before recovery.')
-    await writeRecoveryRows(db, combined)
+    const retained = newestRecoveryRows(combined)
+    await addAndRotateRecoveryRows(db, retained)
     const verified = await readRecoveryRows(db)
-    for (const old of legacy) if (!verified.some((row) => sameRecoveryPoint(row.backup, old))) throw new Error('The old recovery copies were not fully verified in the new archive.')
+    if (verified.length > MAX_RECOVERY_BACKUPS || retained.some((row) => !verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, row.backup)))) throw new Error('The retained recovery copies could not be fully verified in the new archive.')
     // Only remove the legacy copy after transactional write and read-back verification.
     localStorage.removeItem(RECOVERY_BACKUP_KEY)
     return true
@@ -261,11 +282,12 @@ async function preserveRecoveryInIndexedDb(backup: LocalRecoveryBackup): Promise
     const rows = await readRecoveryRows(db)
     const duplicate = rows.find((row) => sameRecoveryPoint(row.backup, backup))
     if (duplicate) return duplicate.backup
-    if (rows.length >= MAX_RECOVERY_BACKUPS) throw new Error('The recovery archive already contains five distinct snapshots. Download a private backup before another cloud recovery; existing recovery copies were preserved.')
     const row = { key: archiveKey(backup), backup }
-    await writeRecoveryRows(db, [...rows, row])
+    const retained = newestRecoveryRows([...rows, row])
+    if (!retained.some((entry) => entry.key === row.key)) throw new Error('This recovery snapshot is older than the five newest snapshots and was not added.')
+    await addAndRotateRecoveryRows(db, [row])
     const verified = await readRecoveryRows(db)
-    if (!verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, backup))) throw new Error('The new recovery copy could not be verified. Existing copies were preserved.')
+    if (verified.length > MAX_RECOVERY_BACKUPS || !verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, backup))) throw new Error('The recovery archive rotation could not be verified.')
     return backup
   } finally { db.close() }
 }
@@ -274,9 +296,12 @@ async function preserveRecoveryInLocalStorage(backup: LocalRecoveryBackup): Prom
   const prior = parseLegacyRecoveryBackups()
   const duplicate = prior.find((entry) => sameRecoveryPoint(entry, backup))
   if (duplicate) return duplicate
-  if (prior.length >= MAX_RECOVERY_BACKUPS) throw new Error('The recovery archive already contains five distinct snapshots. Download a private backup before another cloud recovery; existing recovery copies were preserved.')
-  try { localStorage.setItem(RECOVERY_BACKUP_KEY, JSON.stringify([...prior, backup])) }
+  const next = [...prior, backup].sort((a, b) => a.savedAt.localeCompare(b.savedAt)).slice(-MAX_RECOVERY_BACKUPS)
+  if (!next.some((entry) => sameRecoveryPoint(entry, backup))) throw new Error('This recovery snapshot is older than the five newest snapshots and was not added.')
+  try { localStorage.setItem(RECOVERY_BACKUP_KEY, JSON.stringify(next)) }
   catch (error) { throw new BrowserStorageError(isQuotaException(error) ? 'Device storage is full; the recovery copy was not removed or replaced.' : 'Could not save a recovery copy; the existing inventory remains unchanged.', isQuotaException(error), { cause: error }) }
+  const verified = parseLegacyRecoveryBackups()
+  if (verified.length > MAX_RECOVERY_BACKUPS || !verified.some((entry) => sameRecoveryPoint(entry, backup))) throw new Error('The recovery archive rotation could not be verified.')
   return backup
 }
 

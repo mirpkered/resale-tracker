@@ -17,7 +17,7 @@ const uuid = '00000000-0000-4000-8000-000000000001'
 const snapshot = (revision: number, data: ReturnType<typeof createEmptyWorkspace>['data'], importedBatches: Array<{batchId:string}> = []) => JSON.stringify({schemaVersion:'2.0',revision,updatedAt:'2026-11-04T01:00:00Z',lastBatchId:null,lastBatchHash:null,importedBatches,audit:[],data})
 function fakeIndexedDb(failWrites=false) {
   const rows=new Map<string,Record<string,unknown>>()
-  const store={getAll:()=>{const request:{result?:unknown;onsuccess?:()=>void}={};queueMicrotask(()=>{request.result=[...rows.values()];request.onsuccess?.()});return request},put:(row:Record<string,unknown>)=>{if(failWrites)throw new Error('synthetic IndexedDB transaction failure');rows.set(String(row.key),row)}}
+  const store={getAll:()=>{const request:{result?:unknown;onsuccess?:()=>void}={};queueMicrotask(()=>{request.result=[...rows.values()];request.onsuccess?.()});return request},clear:()=>{if(failWrites)throw new Error('synthetic IndexedDB transaction failure');rows.clear()},put:(row:Record<string,unknown>)=>{if(failWrites)throw new Error('synthetic IndexedDB transaction failure');rows.set(String(row.key),row)}}
   const db={objectStoreNames:{contains:()=>true},transaction:()=>{const tx:{oncomplete?:()=>void;onerror?:()=>void;onabort?:()=>void;error?:Error;objectStore:()=>typeof store}={objectStore:()=>store};tx.objectStore=()=>({...store,put:(row:Record<string,unknown>)=>{store.put(row);queueMicrotask(()=>tx.oncomplete?.())}});return tx},close:()=>{}}
   return {database:{open:()=>{const request:{result?:unknown;onsuccess?:()=>void}={};queueMicrotask(()=>{request.result=db;request.onsuccess?.()});return request}},rows}
 }
@@ -130,13 +130,12 @@ describe('browser storage adapter', () => {
     expect(reconciled.workspace.baseRevision).toBe(1)
     expect(reconciled.workspace.data.expenses).toEqual(data.expenses)
   })
-  it('retains all distinct recovery snapshots and refuses a sixth instead of deleting history', async () => {
+  it('retains the five newest distinct recovery snapshots and rotates out the oldest', async () => {
     const blank=createEmptyWorkspace()
     for(let revision=1;revision<=5;revision++) await preserveLocalRecoveryBackup({...blank,baseRevision:revision},`recovery ${revision}`,`2026-11-30T00:00:0${revision}Z`)
-    const prior=memory.getItem(RECOVERY_BACKUP_KEY)
-    await expect(preserveLocalRecoveryBackup({...blank,baseRevision:6},'recovery 6','2026-11-30T00:00:06Z')).rejects.toThrow(/five distinct snapshots/)
-    expect(memory.getItem(RECOVERY_BACKUP_KEY)).toBe(prior)
-    expect(JSON.parse(prior!).map((entry:{savedAt:string})=>entry.savedAt)).toHaveLength(5)
+    await preserveLocalRecoveryBackup({...blank,baseRevision:6},'recovery 6','2026-11-30T00:00:06Z')
+    const retained=JSON.parse(memory.getItem(RECOVERY_BACKUP_KEY)!) as Array<{savedAt:string}>
+    expect(retained.map((entry)=>entry.savedAt)).toEqual(Array.from({length:5},(_,index)=>`2026-11-30T00:00:0${index+2}Z`))
   })
   it('leaves legacy recovery copies in place when IndexedDB cannot open for migration', async () => {
     const workspace=createEmptyWorkspace(),legacy=[{format:'resale-tracker-recovery-backup',schemaVersion:'1.0',savedAt:'2026-11-29T00:00:00Z',reason:'legacy',workspace}]
