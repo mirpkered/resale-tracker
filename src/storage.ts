@@ -181,24 +181,26 @@ function readRecoveryRows(db: IDBDatabase): Promise<RecoveryRow[]> {
     tx.onabort = () => reject(tx.error ?? new Error('The recovery archive read was interrupted.'))
   })
 }
-function writeRecoveryRows(db: IDBDatabase, rows: RecoveryRow[]): Promise<void> {
-  return Promise.all(rows.map(encodeRecoveryRow)).then((storedRows) => new Promise((resolve, reject) => {
+function addAndRotateRecoveryRows(db: IDBDatabase, additions: RecoveryRow[]): Promise<void> {
+  return Promise.all(additions.map(encodeRecoveryRow)).then((storedAdditions) => new Promise((resolve, reject) => {
     let tx: IDBTransaction
     try { tx = db.transaction(RECOVERY_STORE_NAME, 'readwrite') } catch (error) { reject(error); return }
-    const store = tx.objectStore(RECOVERY_STORE_NAME)
-    for (const row of storedRows) store.put(row)
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('Could not save the local recovery archive.'))
-    tx.onabort = () => reject(tx.error ?? new Error('The recovery archive write was interrupted.'))
-  }))
-}
-function replaceRecoveryRows(db: IDBDatabase, rows: RecoveryRow[]): Promise<void> {
-  return Promise.all(rows.map(encodeRecoveryRow)).then((storedRows) => new Promise((resolve, reject) => {
-    let tx: IDBTransaction
-    try { tx = db.transaction(RECOVERY_STORE_NAME, 'readwrite') } catch (error) { reject(error); return }
-    const store = tx.objectStore(RECOVERY_STORE_NAME)
-    store.clear()
-    for (const row of storedRows) store.put(row)
+    const store = tx.objectStore(RECOVERY_STORE_NAME), request = store.getAll()
+    request.onsuccess = () => {
+      try {
+        const existing = request.result as StoredRecoveryRow[]
+        const byKey = new Map(existing.map((row) => [row.key, row]))
+        for (const row of storedAdditions) byKey.set(row.key, row)
+        // Recovery keys begin with their ISO savedAt timestamp. Sorting and
+        // pruning inside this read-write transaction prevents tabs from
+        // rotating based on stale reads and losing each other's new snapshot.
+        const retained = [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key)).slice(-MAX_RECOVERY_BACKUPS)
+        const retainedKeys = new Set(retained.map((row) => row.key))
+        for (const row of existing) if (!retainedKeys.has(row.key)) store.delete(row.key)
+        for (const row of storedAdditions) if (retainedKeys.has(row.key)) store.put(row)
+      } catch (error) { try { tx.abort() } catch { /* The transaction may already be aborting. */ } reject(error) }
+    }
+    request.onerror = () => { try { tx.abort() } catch { /* The transaction may already be aborting. */ } reject(request.error ?? new Error('Could not read the recovery archive for rotation.')) }
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error ?? new Error('Could not rotate the local recovery archive.'))
     tx.onabort = () => reject(tx.error ?? new Error('The recovery archive rotation was interrupted.'))
@@ -264,7 +266,7 @@ export async function migrateRecoveryBackupsToIndexedDb(): Promise<boolean> {
     const combined = [...stored]
     for (const old of legacy) if (!combined.some((row) => sameRecoveryPoint(row.backup, old))) combined.push({ key: archiveKey(old), backup: old })
     const retained = newestRecoveryRows(combined)
-    await replaceRecoveryRows(db, retained)
+    await addAndRotateRecoveryRows(db, retained)
     const verified = await readRecoveryRows(db)
     if (verified.length !== retained.length || retained.some((row) => !verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, row.backup)))) throw new Error('The retained recovery copies could not be fully verified in the new archive.')
     // Only remove the legacy copy after transactional write and read-back verification.
@@ -284,8 +286,7 @@ async function preserveRecoveryInIndexedDb(backup: LocalRecoveryBackup): Promise
     const next = [...rows, row]
     const retained = newestRecoveryRows(next)
     if (!retained.some((entry) => entry.key === row.key)) throw new Error('This recovery snapshot is older than the five newest snapshots and was not added.')
-    if (next.length > MAX_RECOVERY_BACKUPS) await replaceRecoveryRows(db, retained)
-    else await writeRecoveryRows(db, next)
+    await addAndRotateRecoveryRows(db, [row])
     const verified = await readRecoveryRows(db)
     if (verified.length > MAX_RECOVERY_BACKUPS || !verified.some((entry) => entry.key === row.key && sameRecoveryPoint(entry.backup, backup))) throw new Error('The recovery archive rotation could not be verified.')
     return backup
