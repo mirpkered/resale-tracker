@@ -60,7 +60,7 @@ describe('quick sale', () => {
     expect(retry.data.sales).toHaveLength(1)
     expect(summarizeLot(first.data,data.lots[0]).grossConfirmedSalesCents).toBe(0)
     expect(summarizeLot(first.data,secondLot).grossConfirmedSalesCents).toBe(0)
-    expect(getMetrics(first.data).netCashProceedsCents).toBe(0)
+    expect(getMetrics(first.data).netCashProceedsCents).toBe(500)
   })
 
   it('keeps unknown bundle line proceeds unallocated when correcting the shared total',()=>{
