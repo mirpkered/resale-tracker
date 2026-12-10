@@ -148,7 +148,7 @@ export default function App() {
     const result = recordBundleSale(data, selections, input)
     if (!result.duplicate) persist(result.data)
     setVoiceOpen(false)
-    setNotice(result.duplicate ? 'This command was already recorded. No duplicate sale was created.' : input.paymentReceived ? `Sale recorded and payment received: ${formatMoney(result.sale.grossCents)} gross. Financial totals updated.` : `Sale recorded for ${formatMoney(result.sale.grossCents)} gross; awaiting payment. It is not counted as cash received.`)
+    setNotice(result.duplicate ? 'This command was already recorded. No duplicate sale was created.' : result.sale.paymentStatus === 'paid' ? `Sale recorded and payment received: ${formatMoney(result.sale.grossCents)} gross. Financial totals updated.` : `Sale recorded for ${formatMoney(result.sale.grossCents)} gross; awaiting payment. It is not counted as cash received.`)
   }
   const markPaid = async (sale: Sale) => {
     const unitIds=(sale.lines??[]).flatMap((line)=>line.unitIds??[]);persist({...data,units:(data.units??[]).map((unit)=>unitIds.includes(unit.id)&&unit.status==='awaiting_payment'?{...unit,status:'completed'}:unit),items:data.items.map((item)=>sale.itemIds.includes(item.id)&&item.status==='awaiting_payment'?{...item,status:'completed'}:item),sales:data.sales.map((s)=>s.id===sale.id?{...s,paymentStatus:'paid',status:'completed',receivedCents:sale.grossCents-sale.feeCents-sale.shippingCents-sale.otherExpenseCents}:s)})
