@@ -9,7 +9,7 @@ export interface QuickSaleInput {
   shippingCents: number
   otherExpenseCents: number
   quantity?: number
-  /** Voice-confirmed marketplace sales default to unpaid unless receipt is explicitly confirmed. */
+  /** Vinted sales are treated as received when marked sold; other voice sales use explicit receipt confirmation. */
   paymentReceived?: boolean
   externalSource?: string
   externalId?: string
@@ -62,7 +62,7 @@ export function recordQuickSale(data: TrackerData, itemId: string, input: QuickS
   const unit = selectedUnits[0]
   const remainingCost = remainingAcquisitionCost(data, item)
   const allocatedCostCents = quantity === item.quantity ? remainingCost : Math.floor(remainingCost * quantity / item.quantity)
-  const paymentReceived = input.paymentReceived ?? true
+  const paymentReceived = input.platform.trim().toLowerCase() === 'vinted' ? true : (input.paymentReceived ?? true)
   const sale: Sale = {
     id: idFactory(), date: input.date, platform: input.platform.trim(), grossCents: input.grossCents,
     feeCents: input.feeCents, shippingCents: input.shippingCents, otherExpenseCents: input.otherExpenseCents,
@@ -126,7 +126,7 @@ export function recordBundleSale(data: TrackerData, selections: BundleSaleSelect
     const allocatedCostCents = quantity === item.quantity ? remainingCost : Math.floor(remainingCost * quantity / Math.max(item.quantity, 1))
     return { itemId: item.id, quantity, allocatedCostCents, ...(selectedItems.length === 1 ? { proceedsCents: netCents } : {}), unitIds: selectedUnitsByItem.get(item.id)!.map((unit) => unit.id) }
   })
-  const paymentReceived = input.paymentReceived ?? false
+  const paymentReceived = input.platform.trim().toLowerCase() === 'vinted' ? true : (input.paymentReceived ?? false)
   const sale: Sale = {
     id: idFactory(), date: input.date, platform: input.platform.trim(), grossCents: input.grossCents,
     feeCents: input.feeCents, shippingCents: input.shippingCents, otherExpenseCents: input.otherExpenseCents,
