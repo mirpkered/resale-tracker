@@ -63,8 +63,8 @@ export function QuickSaleFields({ data, item, initial = {}, voiceConfirmation = 
     <label>Seller-paid shipping<input name="shipping" type="number" inputMode="decimal" min="0" step="0.01" value={shipping} onChange={(event) => setShipping(event.currentTarget.value)} required placeholder={platform.toLowerCase()==='amazon'&&fulfillment==='seller'?'Enter if applicable':'0.00'}/><small>{platform.toLowerCase()==='amazon'&&fulfillment==='fba'?'FBA fulfillment charges are not included without a known rate.': 'Default is editable; enter the actual seller-paid amount.'}</small></label>
     <input type="hidden" name="other" value="0.00" />
     <div className="quick-sale-estimate full" aria-live="polite"><b>Estimated sale totals · not saved yet</b><div><span>Gross sale</span><strong>{estimated ? formatMoney(estimated.gross) : 'Complete amounts'}</strong></div><div><span>Estimated net proceeds</span><strong>{estimated ? formatMoney(estimated.net) : '—'}</strong></div><div><span>Estimated item profit</span><strong className={estimated && estimated.profit < 0 ? 'red-text' : ''}>{estimated ? formatMoney(estimated.profit) : '—'}</strong></div></div>
-    {voiceConfirmation&&<label className="checkbox full"><input type="checkbox" name="paymentReceived" value="yes"/><span>Payment has been received</span></label>}
-    {voiceConfirmation&&<p className="quick-sale-cash-note full">If unchecked, this is recorded as sold but awaiting payment. It will not count as received cash.</p>}
-    <p className="quick-sale-cash-note full">Confirming records the sale as received cash immediately. The original asking price is preserved.</p>
+    {voiceConfirmation&&platform.toLowerCase()!=='vinted'&&<label className="checkbox full"><input type="checkbox" name="paymentReceived" value="yes"/><span>Payment has been received</span></label>}
+    {voiceConfirmation&&platform.toLowerCase()!=='vinted'&&<p className="quick-sale-cash-note full">If unchecked, this is recorded as sold but awaiting payment. It will not count as received cash.</p>}
+    <p className="quick-sale-cash-note full">{platform.toLowerCase()==='vinted'?'Vinted sales are recorded as received when marked sold.':'Confirming records the sale as received cash immediately.'} The original asking price is preserved.</p>
   </div>
 }
