@@ -113,7 +113,6 @@ describe('iPhone WebKit Command microphone integration',()=>{
     const form=rendered.host.querySelector<HTMLFormElement>('form.voice-sale-form')!
     form.querySelectorAll<HTMLInputElement>('input[type="number"]').forEach(input=>{input.step='any'})
     setValue(form.querySelector<HTMLInputElement>('input[name="saleAmountEntry"]')!,'4.00')
-    form.querySelector<HTMLInputElement>('input[name="paymentReceived"]')!.click()
     expect(form.checkValidity()).toBe(true)
     await act(async()=>{form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();await flush()})
     expect(save).toHaveBeenCalledTimes(1)
