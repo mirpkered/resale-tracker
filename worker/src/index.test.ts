@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker, { sealWorkerSession } from './index'
-import { emptyData, emptyDocument, makeBatch } from '../../scripts/data-contract.mjs'
+import { applyBatch, emptyData, emptyDocument, makeBatch } from '../../scripts/data-contract.mjs'
 
 const key = btoa('0123456789abcdef0123456789abcdef')
 const env = { ASSETS: { fetch: vi.fn() }, GITHUB_REPO_OWNER: 'mirpkered', GITHUB_REPO_NAME: 'resale-tracker-data', GITHUB_REPO_BRANCH: 'main', GITHUB_ALLOWED_LOGIN: 'mirpkered', GITHUB_APP_CLIENT_ID: 'public-client-id', GITHUB_APP_CLIENT_SECRET: 'test-secret', SESSION_ENCRYPTION_KEY: key } as unknown as Env
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const currentCookie = (header: string) => header.split(';')[0]
-function repositoryMock(options: { failPatch?: boolean } = {}) {
+function repositoryMock(options: { failPatch?: boolean; initialDocument?: ReturnType<typeof emptyDocument> } = {}) {
   let head = 'commit-0', sequence = 0, failPatch = options.failPatch ?? false
-  const document = emptyDocument('2026-11-04T00:00:00.000Z')
+  const document = options.initialDocument ?? emptyDocument('2026-11-04T00:00:00.000Z')
   const blobs = new Map([['blob-0', JSON.stringify(document)]])
   const trees = new Map([['tree-0', new Map([['current/resale-data.v2.json', 'blob-0']])]])
   const commits = new Map([['commit-0', 'tree-0']])
@@ -307,6 +307,26 @@ describe('private GitHub Worker authentication boundary', () => {
     expect(retry.status).toBe(200); expect(retryBody.document.revision).toBe(1); expect(retryBody.duplicate).toBe(true)
     expect(repo.revision()).toBe(1)
     expect(repo.repoFetch.mock.calls.slice(callsBeforeRetry).filter(([, init]) => init?.method === 'PATCH')).toHaveLength(0)
+  })
+
+  it('rejects a same-ID sale snapshot that removes item history before creating any Git objects', async () => {
+    const data = emptyData()
+    data.lots.push({ id: 'lot-1', name: 'Synthetic lot', date: '2026-11-01', source: 'Test', purchaseCents: 100, expensesCents: 0 })
+    data.items.push({ id: 'item-1', title: 'Synthetic item', category: 'Test', quantity: 0, originalQuantity: 1, lotId: 'lot-1', costCents: 100, askingCents: 0, platform: 'Vinted', status: 'completed' })
+    data.sales.push({ id: 'sale-1', date: '2026-11-02', platform: 'Vinted', grossCents: 100, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 100, refundCents: 0, creditCents: 0, itemIds: ['item-1'], lines: [{ itemId: 'item-1', quantity: 1, allocatedCostCents: 100, proceedsCents: 100 }], status: 'completed' })
+    const current = applyBatch(emptyDocument(), makeBatch(data, 0, 'seed-sale-history')).document
+    const repo = repositoryMock({ initialDocument: current })
+    vi.stubGlobal('fetch', repo.repoFetch)
+    const cookie = await sealWorkerSession({ login: 'mirpkered', accessToken: 'ghu-valid', refreshToken: 'ghr-valid', accessExpiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 100_000 }, key)
+    const incoming = structuredClone(data)
+    incoming.sales[0] = { ...incoming.sales[0], itemIds: [], lines: [] }
+    const batch = makeBatch(incoming, current.revision, 'erase-sale-history')
+    const result = await worker.fetch(new Request('https://sync.example.workers.dev/api/data', { method: 'PUT', headers: { Cookie: `rt_github_session=${cookie}`, Origin: 'https://sync.example.workers.dev', 'X-Resale-Request': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ batch }) }), env)
+    expect(result.status).toBe(400)
+    expect(await result.json()).toMatchObject({ error: 'sync_failed', message: expect.stringMatching(/remove item history from sale/i) })
+    expect(repo.revision()).toBe(current.revision)
+    expect(repo.repoFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+    expect(repo.repoFetch.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(0)
   })
 
   it('rejects a stale cross-device base revision without changing canonical data', async () => {
