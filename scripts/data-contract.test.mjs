@@ -16,3 +16,128 @@ describe('GitHub JSON storage contract', () => {
   it('restores backup contents as a new revision and preserves audit trail', () => { const before = emptyDocument(); const applied = applyBatch(before, makeBatch(sample(), 0, uuid(10))).document; const changed = { ...applied, revision: 2, data: { ...applied.data, items: [] } }; const restored = restoreBackup(changed, applied, { expectedRevision: 2 }); expect(restored.revision).toBe(3); expect(restored.data.items).toHaveLength(1); expect(restored.audit.at(-1).action).toBe('backup_restore') })
   it('hashes equivalent key order identically', () => { expect(sha256({ b: 2, a: 1 })).toBe(sha256({ a: 1, b: 2 })) })
 })
+
+describe('sync history preservation', () => {
+  const saleData = () => {
+    const data = sample()
+    data.items[0] = { ...data.items[0], quantity: 0, status: 'completed' }
+    data.units = [{ id: uuid(30), itemId: uuid(2), copyNumber: 1, status: 'completed' }]
+    data.sales = [{ id: uuid(31), date: '2026-11-02', platform: 'Vinted', grossCents: 1800, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 1800, refundCents: 0, creditCents: 0, itemIds: [uuid(2)], lines: [{ itemId: uuid(2), quantity: 1, allocatedCostCents: 1100, proceedsCents: 1800, unitIds: [uuid(30)] }], status: 'completed' }]
+    return data
+  }
+
+  const applyCurrent = (data, incoming, batchId = uuid(40)) => {
+    const current = applyBatch(emptyDocument(), makeBatch(data, 0, uuid(39))).document
+    return applyBatch(current, makeBatch(incoming, current.revision, batchId))
+  }
+
+  it('rejects an existing sale whose item and line history is erased while its sale ID remains', () => {
+    const current = saleData(), incoming = structuredClone(current)
+    incoming.sales[0] = { ...incoming.sales[0], itemIds: [], lines: [] }
+    expect(() => applyCurrent(current, incoming)).toThrow(/remove item history from sale/i)
+  })
+
+  it('rejects removal of a previously recorded sale line or its allocated acquisition cost', () => {
+    const current = saleData(), incoming = structuredClone(current)
+    incoming.sales[0].lines = []
+    expect(() => applyCurrent(current, incoming)).toThrow(/remove sale line history/i)
+
+    incoming.sales = structuredClone(current.sales)
+    incoming.sales[0].lines[0] = { ...incoming.sales[0].lines[0], allocatedCostCents: 0 }
+    expect(() => applyCurrent(current, incoming)).toThrow(/remove sale line history/i)
+  })
+
+  it('allows a supported financial correction when the original sale lines remain intact', () => {
+    const current = saleData(), incoming = structuredClone(current)
+    incoming.sales[0] = { ...incoming.sales[0], grossCents: 2000, feeCents: 100, receivedCents: 1900, lines: [{ ...incoming.sales[0].lines[0], proceedsCents: 1900 }] }
+    expect(applyCurrent(current, incoming).document.data.sales[0]).toMatchObject({ grossCents: 2000, feeCents: 100, receivedCents: 1900 })
+  })
+
+  it('does not allow an existing return to disappear from sale history', () => {
+    const current = saleData(), incoming = structuredClone(current)
+    current.sales[0].lines[0].returnedQuantity = 1
+    incoming.sales[0].lines[0].returnedQuantity = 0
+    expect(() => applyCurrent(current, incoming)).toThrow(/sale line history/i)
+  })
+
+  it('preserves ledger item references and allocated sale arrays while allowing amount corrections', () => {
+    const current = sample()
+    current.items[0].externalSource = 'import'
+    current.items[0].externalId = 'item-external-1'
+    current.ledgerTransactions = [{ id: uuid(57), externalSource: 'import', externalId: 'sale-external-1', type: 'cash_sale', date: '2026-11-02', grossCents: 200, feesCents: 0, expensesCents: 0, receivedCents: 200, creditCents: 0, expectedCents: 0, paymentStatus: 'confirmed', itemExternalIds: ['item-external-1'], itemQuantities: [2], itemUnitIds: [[uuid(58), uuid(59)]], saleAllocatedCostCents: [100], saleAllocatedProceedsCents: [200], saleCostVerified: [true], fieldVerification: {} }]
+
+    const truncated = structuredClone(current)
+    delete truncated.ledgerTransactions[0].itemExternalIds
+    delete truncated.ledgerTransactions[0].itemQuantities
+    delete truncated.ledgerTransactions[0].itemUnitIds
+    delete truncated.ledgerTransactions[0].saleAllocatedCostCents
+    delete truncated.ledgerTransactions[0].saleAllocatedProceedsCents
+    delete truncated.ledgerTransactions[0].saleCostVerified
+    expect(() => applyCurrent(current, truncated)).toThrow(/itemExternalIds history/i)
+
+    const reduced = structuredClone(current)
+    reduced.ledgerTransactions[0].itemQuantities = [1]
+    expect(() => applyCurrent(current, reduced)).toThrow(/reduce sale quantity history/i)
+
+    const corrected = structuredClone(current)
+    corrected.ledgerTransactions[0].grossCents = 250
+    corrected.ledgerTransactions[0].receivedCents = 250
+    corrected.ledgerTransactions[0].saleAllocatedProceedsCents = [250]
+    expect(applyCurrent(current, corrected).document.data.ledgerTransactions[0].receivedCents).toBe(250)
+  })
+
+  it('preserves the item identity and copy number of existing units', () => {
+    const current = saleData(), incoming = structuredClone(current)
+    incoming.units[0].copyNumber = 2
+    expect(() => applyCurrent(current, incoming)).toThrow(/identity of inventory unit/i)
+  })
+
+  it('rejects removal of a previously recorded acquisition while keeping the lot ID', () => {
+    const current = sample(), incoming = structuredClone(current)
+    current.lots[0] = { ...current.lots[0], acquisitions: [{ id: 'acq-a', date: '2026-11-01', source: 'Shop', purchaseCents: 400 }, { id: 'acq-b', date: '2026-11-02', source: 'Shop', purchaseCents: 600 }] }
+    incoming.lots[0] = { ...current.lots[0] }
+    delete incoming.lots[0].acquisitions
+    expect(() => applyCurrent(current, incoming)).toThrow(/acquisition history/i)
+  })
+
+  it('rejects disappearance of any protected collection record', () => {
+    const current = sample()
+    current.items[0] = { ...current.items[0], quantity: 0, status: 'completed' }
+    current.sales.push({ id: uuid(56), date: '2026-11-02', platform: 'Vinted', grossCents: 100, feeCents: 0, shippingCents: 0, otherExpenseCents: 0, paymentStatus: 'paid', receivedCents: 100, refundCents: 0, creditCents: 0, itemIds: [uuid(2)], lines: [{ itemId: uuid(2), quantity: 1, allocatedCostCents: 100 }], status: 'completed' })
+    current.expenses.push({ id: uuid(50), date: '2026-11-01', amountCents: 25, description: 'Shipping supplies' })
+    current.credit.push({ id: uuid(51), date: '2026-11-01', kind: 'issued', amountCents: 25, description: 'Store credit' })
+    current.platforms.push({ id: 'platform-test', name: 'Test marketplace', kind: 'sales' })
+    current.purchaseGroups = [{ id: uuid(52), name: 'Group' }]
+    current.units = [{ id: uuid(53), itemId: uuid(2), copyNumber: 1, status: 'acquired' }]
+    current.ledgerTransactions = [{ id: uuid(54), externalSource: 'test', externalId: 'payout-1', type: 'buyback_payout', date: '2026-11-01', lotId: uuid(1), grossCents: 25, feesCents: 0, expensesCents: 0, receivedCents: 25, creditCents: 0, expectedCents: 0, paymentStatus: 'confirmed', fieldVerification: {} }]
+    const saved = applyBatch(emptyDocument(), makeBatch(current, 0, uuid(55))).document
+    for (const key of ['lots', 'sales', 'expenses', 'credit', 'platforms', 'purchaseGroups', 'units', 'ledgerTransactions']) {
+      const incoming = structuredClone(current)
+      incoming[key] = []
+      if (key === 'lots') {
+        incoming.items[0].lotId = null
+        incoming.ledgerTransactions[0].lotId = undefined
+      }
+      expect(() => applyBatch(saved, makeBatch(incoming, saved.revision, `${key}-missing`)), key).toThrow(/remove existing/i)
+    }
+  })
+
+  it('allows deletion only for an empty, zero-cost, unlinked item', () => {
+    const current = sample()
+    current.lots[0] = { ...current.lots[0], purchaseCents: 0, expensesCents: 0 }
+    current.items[0] = { ...current.items[0], quantity: 0, originalQuantity: 0, costCents: 0, status: 'disposed' }
+    const incoming = structuredClone(current)
+    incoming.items = []
+    expect(applyCurrent(current, incoming).document.data.items).toEqual([])
+  })
+
+  it('rejects deletion of a nonzero-cost or historically linked item', () => {
+    const current = sample(), incoming = structuredClone(current)
+    incoming.items = []
+    expect(() => applyCurrent(current, incoming)).toThrow(/protected inventory item/i)
+
+    const linked = saleData(), linkedIncoming = structuredClone(linked)
+    linkedIncoming.items = []
+    expect(() => applyCurrent(linked, linkedIncoming)).toThrow()
+  })
+})
