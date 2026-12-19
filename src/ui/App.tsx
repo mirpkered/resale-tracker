@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Activity, Archive, ArrowDownToLine, ArrowLeft, ArrowUpRight, Check, CircleHelp, ClipboardCheck, ClipboardList, Coins, FilePlus2, Home, Layers3, Mic, Moon, Plus, Search, Settings2, ShoppingBag, Sun, Tag, Trash2, Upload, WalletCards, X } from 'lucide-react'
 import type { CashExpense, InventoryItem, ItemStatus, LedgerTransaction, PurchaseLot, Sale, TrackerData } from '../domain'
-import { ACTIVE_STATUSES, allocateCents, dollarsToCents, formatMoney, getMetrics, importPreview, isFieldConfirmed, parseImportText, purchaseGroupTotals, receivedCashCents, retainedCostCents, saleNetCents, STATUS_LABELS, transitionStatus } from '../domain'
+import { ACTIVE_STATUSES, allocateCents, dollarsToCents, formatMoney, getMetrics, importPreview, isFieldConfirmed, mergeListingImport, parseImportText, purchaseGroupTotals, receivedCashCents, retainedCostCents, saleNetCents, STATUS_LABELS, transitionStatus } from '../domain'
 import { discardLocalAndLoadRemote, exportLocalBackup, exportPendingBatch, exportRecoveryArchive, hasExplicitlySignedOut, isWorkspaceDirty, listLocalRecoveryBackups, loadWorkspace, migrateRecoveryBackupsToIndexedDb, parseLocalBackup, preserveLocalRecoveryBackup, receiveRemoteDocument, removeLocalRecoveryBackup, saveWorkspace, workspaceWithLocalData, type LocalWorkspace, type RecoveryArchiveEntry } from '../storage'
 import { applyMigration, parseMigration, previewMigration, type MigrationPayload, type MigrationPreviewRecord } from '../migration'
 import { applyCloudMerge, applyThreeWayChoices } from '../cloudSync'
@@ -188,8 +188,7 @@ export default function App() {
     if(!pendingImport)return
     let items=[...data.items]
     pendingImport.forEach(({record,existing})=>{
-      const notes=`${record.notes??''} [source:${pendingImportSource}:${record.sourceId}]`.trim()
-      const next:InventoryItem={id:existing?.id??crypto.randomUUID(),title:record.title,description:record.description??existing?.description,category:record.category??'Other',quantity:record.quantity??1,originalQuantity:existing?.originalQuantity??record.quantity??1,lotId:record.lotId??null,costCents:record.acquisitionCost===undefined?(existing?.costCents??0):dollarsToCents(record.acquisitionCost),askingCents:record.confirmedPrice!==undefined?dollarsToCents(record.confirmedPrice):existing?.askingCents??0,suggestedAskingCents:record.suggestedPrice===undefined?existing?.suggestedAskingCents??0:dollarsToCents(record.suggestedPrice),platform:record.platform??existing?.platform??'Other',status:record.status??existing?.status??'acquired',url:record.listingUrl??existing?.url,image:record.imageUrl??existing?.image,notes}
+      const next=mergeListingImport(record,pendingImportSource,existing)
       items=existing?items.map((i)=>i.id===existing.id?{...existing,...next}:i):[next,...items]
     })
     persist({...data,items});setPendingImport(null);setNotice(`Import applied. ${pendingImport.length} record(s) processed in this device's data.`)

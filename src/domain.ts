@@ -180,3 +180,32 @@ export function importPreview(data: TrackerData, payload: ResaleImport) {
     return { record, existing, action: existing ? 'update' as const : 'create' as const }
   })
 }
+
+/** Apply one listing import without treating absent fields as new-item defaults. */
+export function mergeListingImport(record: ImportRecord, source: string, existing?: InventoryItem, newId?: string): InventoryItem {
+  const marker = `[source:${source}:${record.sourceId}]`
+  const currentNotes = typeof existing?.notes === 'string' ? existing.notes : ''
+  const importedNotes = typeof record.notes === 'string' ? record.notes.trim() : ''
+  let notes = currentNotes
+  if (importedNotes && !notes.includes(importedNotes)) notes = [notes, importedNotes].filter(Boolean).join('\n')
+  if (!notes.includes(marker)) notes = [notes, marker].filter(Boolean).join(' ')
+
+  return {
+    ...existing,
+    id: existing?.id ?? newId ?? crypto.randomUUID(),
+    title: record.title,
+    description: record.description ?? existing?.description,
+    category: record.category ?? existing?.category ?? 'Other',
+    quantity: record.quantity ?? existing?.quantity ?? 1,
+    originalQuantity: existing?.originalQuantity ?? record.quantity ?? 1,
+    lotId: record.lotId === undefined ? (existing?.lotId ?? null) : record.lotId,
+    costCents: record.acquisitionCost === undefined ? (existing?.costCents ?? 0) : dollarsToCents(record.acquisitionCost),
+    askingCents: record.confirmedPrice === undefined ? (existing?.askingCents ?? 0) : dollarsToCents(record.confirmedPrice),
+    suggestedAskingCents: record.suggestedPrice === undefined ? (existing?.suggestedAskingCents ?? 0) : dollarsToCents(record.suggestedPrice),
+    platform: record.platform ?? existing?.platform ?? 'Other',
+    status: record.status ?? existing?.status ?? 'acquired',
+    url: record.listingUrl ?? existing?.url,
+    image: record.imageUrl ?? existing?.image,
+    notes,
+  }
+}
