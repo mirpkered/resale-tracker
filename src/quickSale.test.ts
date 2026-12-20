@@ -129,6 +129,21 @@ describe('quick sale', () => {
     expect(getMetrics(corrected).realizedItemProfitCents).toBe(300)
   })
 
+  it('preserves mixed return quantities and partial cash during a sale correction', () => {
+    const sold = recordQuickSale(fixture(1200, 2), 'game', { ...input(2400), quantity: 2 }, ids)
+    const sale = { ...sold.sale, paymentStatus: 'partial' as const, receivedCents: 1800, refundCents: 600, lines: sold.sale.lines!.map(line => ({ ...line, returnedQuantity: 1 })) }
+    const data: TrackerData = {
+      ...sold.data, sales: [sale],
+      items: sold.data.items.map(item => ({ ...item, quantity: 1, status: 'returned' })),
+      units: sold.data.units?.map(unit => unit.copyNumber === 1 ? { ...unit, status: 'returned' } : unit),
+    }
+    const corrected = correctExistingSale(data, sale.id, { ...input(2400), date: '2026-11-06', paid: false })
+    expect(corrected.sales[0]).toMatchObject({ date: '2026-11-06', paymentStatus: 'partial', receivedCents: 1800, refundCents: 600, lines: sale.lines })
+    expect(corrected.units).toEqual(data.units)
+    expect(corrected.items).toEqual(data.items)
+    expect(() => correctExistingSale(data, sale.id, { ...input(1700), paid: true })).toThrow(/lower than the recorded payment/)
+  })
+
   it('preserves historical miscellaneous expenses when recording a new sale with no added expense', () => {
     const initial=fixture(1200,2)
     const prior=recordQuickSale(initial, 'game', {...input(1200), otherExpenseCents:125}, ids)
