@@ -175,8 +175,22 @@ export function parseImportText(input:string):ResaleImport {
   return parseImport(JSON.stringify({schemaVersion:'1.0',source:source||'manual-csv',records}))
 }
 export function importPreview(data: TrackerData, payload: ResaleImport) {
-  return payload.records.map((record) => {
-    const existing = data.items.find((item) => item.id === record.itemId || item.notes?.includes(`[source:${payload.source}:${record.sourceId}]`))
+  const targets = new Map<string, number>()
+  return payload.records.map((record, index) => {
+    const row = index + 1
+    const marker = `[source:${payload.source}:${record.sourceId}]`
+    const matches = data.items.filter((item) => item.id === record.itemId || item.notes?.includes(marker))
+    if (matches.length > 1) {
+      throw new Error(`Row ${row} matches more than one inventory item. Check its item ID and source ID, then preview again.`)
+    }
+    const existing = matches[0]
+    if (existing) {
+      const prior = targets.get(existing.id)
+      if (prior !== undefined) {
+        throw new Error(`Rows ${prior} and ${row} both target “${existing.title}”. Combine the rows or correct their IDs, then preview again.`)
+      }
+      targets.set(existing.id, row)
+    }
     return { record, existing, action: existing ? 'update' as const : 'create' as const }
   })
 }
