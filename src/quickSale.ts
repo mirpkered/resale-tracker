@@ -150,6 +150,13 @@ export function recordBundleSale(data: TrackerData, selections: BundleSaleSelect
 }
 
 
+/** A two-state payment checkbox cannot represent recorded returns or partial receipts. */
+export function preservesSalePaymentHistory(sale: Sale): boolean {
+  return sale.paymentStatus === 'refunded' || sale.paymentStatus === 'partial' ||
+    sale.status === 'returned' || sale.refundCents > 0 ||
+    (sale.lines ?? []).some((line) => (line.returnedQuantity ?? 0) > 0)
+}
+
 export function correctExistingSale(data: TrackerData, saleId: string, correction: SaleCorrection): TrackerData {
   const original = data.sales.find((sale) => sale.id === saleId)
   if (!original) throw new Error('The sale record could not be found.')
@@ -159,24 +166,31 @@ export function correctExistingSale(data: TrackerData, saleId: string, correctio
   }
   const netCents = correction.grossCents - correction.feeCents - correction.shippingCents - correction.otherExpenseCents
   if (netCents < original.refundCents) throw new Error('The revised net cannot be lower than its recorded refund; update the return first.')
+  const preserveHistory = preservesSalePaymentHistory(original)
+  const originalNet = original.grossCents - original.feeCents - original.shippingCents - original.otherExpenseCents
+  if (preserveHistory && netCents !== originalNet && netCents < original.receivedCents) {
+    throw new Error('The revised net cannot be lower than the recorded payment on a returned or partially paid sale.')
+  }
   const unallocatedBundle = (original.lines?.length ?? 0) > 1 && original.lines!.some((line) => line.proceedsCents === undefined)
   const proceeds = allocateCents(netCents, (original.lines ?? []).map((line) => line.proceedsCents ?? line.quantity))
-  const lines = original.lines?.map((line, index) => unallocatedBundle ? { ...line, proceedsCents: undefined } : { ...line, proceedsCents: proceeds[index] })
+  const lines = netCents === originalNet ? original.lines : original.lines?.map((line, index) => unallocatedBundle ? { ...line, proceedsCents: undefined } : { ...line, proceedsCents: proceeds[index] })
   const updated: Sale = {
     ...original, date: correction.date, platform: correction.platform.trim(), grossCents: correction.grossCents,
     feeCents: correction.feeCents, shippingCents: correction.shippingCents, otherExpenseCents: correction.otherExpenseCents,
-    paymentStatus: correction.paid ? 'paid' : 'unpaid', receivedCents: correction.paid ? netCents : 0, lines,
-    fieldVerification: { ...original.fieldVerification, date: 'confirmed', platform: 'confirmed', grossCents: 'confirmed', feeCents: 'confirmed', shippingCents: 'confirmed', otherExpenseCents: 'confirmed', receivedCents: correction.paid ? 'confirmed' : 'pending', paymentStatus: 'confirmed' },
+    paymentStatus: preserveHistory ? original.paymentStatus : correction.paid ? 'paid' : 'unpaid',
+    receivedCents: preserveHistory ? original.receivedCents : correction.paid ? netCents : 0, lines,
+    fieldVerification: { ...original.fieldVerification, date: 'confirmed', platform: 'confirmed', grossCents: 'confirmed', feeCents: 'confirmed', shippingCents: 'confirmed', otherExpenseCents: 'confirmed', ...(!preserveHistory ? { receivedCents: correction.paid ? 'confirmed' : 'pending', paymentStatus: 'confirmed' } as const : {}) },
   }
-  const unitIds = new Set((updated.lines ?? []).flatMap((line) => line.unitIds ?? []))
+  const updatePaymentState = !preserveHistory && updated.paymentStatus !== original.paymentStatus
+  const unitIds = new Set((updated.lines ?? []).flatMap((line) => (line.unitIds ?? []).slice(line.returnedQuantity ?? 0)))
   const platforms = data.platforms.some((platform) => platform.name.toLowerCase() === updated.platform.toLowerCase())
     ? data.platforms
     : [...data.platforms, { id: updated.platform.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-'), name: updated.platform, kind: 'sales' as const }]
   return {
     ...data,
     platforms,
-    units: (data.units ?? []).map((unit) => unitIds.has(unit.id) ? { ...unit, status: correction.paid ? 'completed' as const : 'awaiting_payment' as const } : unit),
-    items: data.items.map((item) => updated.itemIds.includes(item.id) && item.quantity === 0 ? { ...item, status: correction.paid ? 'completed' : 'awaiting_payment' } : item),
+    units: updatePaymentState ? data.units?.map((unit) => unitIds.has(unit.id) ? { ...unit, status: correction.paid ? 'completed' as const : 'awaiting_payment' as const } : unit) : data.units,
+    items: updatePaymentState ? data.items.map((item) => updated.itemIds.includes(item.id) && item.quantity === 0 ? { ...item, status: correction.paid ? 'completed' : 'awaiting_payment' } : item) : data.items,
     sales: data.sales.map((sale) => sale.id === saleId ? updated : sale),
   }
 }
