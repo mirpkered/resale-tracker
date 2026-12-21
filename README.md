@@ -6,7 +6,7 @@ Personal resale inventory and profit tracking. Version 0.6.1 uses React, TypeScr
 
 **Shipped.** [#4](https://github.com/mirpkered/resale-tracker/pull/4) preserves existing inventory fields during listing reimports; [#5](https://github.com/mirpkered/resale-tracker/pull/5) preserves return and payment state during sale edits; [#6](https://github.com/mirpkered/resale-tracker/pull/6) blocks conflicting import targets; [#7](https://github.com/mirpkered/resale-tracker/pull/7) previews the values from the selected restore before applying it.
 
-**Next verification.** Repeat import and backup/restore in the owner sync app with disposable data on a physical iPhone. The legacy local/manual frontend is for recovery, not the daily sync path.
+**Next verification.** On a physical iPhone, exercise import and backup/restore with disposable data against a mock backend or a verified separate test repository. In signed-in production, stop at preview; do not apply a test import or restore to the canonical inventory. The legacy local/manual frontend is for recovery, not the daily sync path.
 
 ## Version 0.6.1 mobile startup and branding
 
