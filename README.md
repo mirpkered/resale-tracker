@@ -2,6 +2,12 @@
 
 Personal resale inventory and profit tracking. Version 0.6.1 uses React, TypeScript, and Vite. The daily automatic-sync app is served by a same-origin Cloudflare Worker and reads/writes a narrowly scoped private GitHub data repository. GitHub Pages remains the public local/manual recovery frontend. This is not a Mirpworks application.
 
+## December 21, 2026 status
+
+**Shipped.** [#4](https://github.com/mirpkered/resale-tracker/pull/4) preserves existing inventory fields during listing reimports; [#5](https://github.com/mirpkered/resale-tracker/pull/5) preserves return and payment state during sale edits; [#6](https://github.com/mirpkered/resale-tracker/pull/6) blocks conflicting import targets; [#7](https://github.com/mirpkered/resale-tracker/pull/7) previews the values from the selected restore before applying it.
+
+**Next verification.** Repeat import and backup/restore in the owner sync app with disposable data on a physical iPhone. The legacy local/manual frontend is for recovery, not the daily sync path.
+
 ## Version 0.6.1 mobile startup and branding
 
 The approved green basket artwork is stored in `public/resale-tracker-icon.png`; generated 32, 180, 192, and 512 pixel icons live in `public/icons/`. The manifest uses paths relative to its own URL so both the GitHub Pages `/resale-tracker/` build and the Worker `/` build can install the app. On iPhone, open the deployed app and use the browser share menu's **Add to Home Screen** action. The app keeps local edits queued while offline and reports cloud persistence only after the Worker confirms a revision.
