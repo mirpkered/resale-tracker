@@ -392,7 +392,7 @@ function PrivateBackupAction({onBackup,storageError}:{onBackup:()=>void;storageE
 
 function CloudSyncPanel({cloud,data,online,dirty,onBackupImport,onBackupExport}:{cloud:ReturnType<typeof useCloudSync>;data:TrackerData;online:boolean;dirty:boolean;onBackupImport:(file?:File)=>void;onBackupExport:()=>void}){
   const merge=cloud.merge,choices=cloud.choices
-  const proposed=merge?(()=>{try{return merge.strategy==='three_way'?applyThreeWayChoices(merge.preview.data,merge.preview.conflicts,choices):applyCloudMerge(data,merge.remote.data,merge.preview,choices)}catch{return merge.preview.data}})():data
+  const proposed=merge?(()=>{try{return merge.strategy==='three_way'?applyThreeWayChoices(merge.preview.data,merge.preview.conflicts,choices):applyCloudMerge(merge.localData,merge.remote.data,merge.preview,choices)}catch{return merge.preview.data}})():data
   const before=getMetrics(data),after=getMetrics(proposed)
   const resolved=Boolean(merge&&merge.preview.conflicts.every((conflict)=>choices[`${conflict.collection}:${conflict.id}`]))
   return <section className="panel cloud-sync-panel"><div className="sync-heading"><div><div className="eyebrow">PRIVATE INVENTORY CLOUD</div><h2>Automatic GitHub sync</h2><p>Private records are committed to the data repository after each approved edit.</p></div><span className={`sync-badge ${cloud.status}`}>{cloudStatusLabel(cloud.status,cloud.revision)}</span></div>
