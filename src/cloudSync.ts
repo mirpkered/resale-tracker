@@ -226,7 +226,8 @@ export function applyCloudMerge(local: TrackerData, cloud: TrackerData, preview:
     const candidateRaw = rows.find((row) => row.id === conflict.id) ?? (cloudRow ? rows.find((row) => stableKey(row) === stableKey(cloudRow)) : undefined)
     const candidate = candidateRaw ? applyReferenceRemaps(conflict.collection, candidateRaw, selectedCloudRemaps) : undefined
     if (!candidate) throw new Error(`Local merge record ${conflict.id} is no longer available.`)
-    const existing = records(result, conflict.collection)
+    // Re-previewing another choice must start from the reviewed records.
+    const existing = [...records(result, conflict.collection)]
     const index = existing.findIndex((row) => row.id === conflict.cloudId || row.id === conflict.id || Boolean(stableKey(candidate) && stableKey(row) === stableKey(candidate)))
     if (index >= 0) existing[index] = candidate
     else if (cloudRow) existing.push(candidate)
