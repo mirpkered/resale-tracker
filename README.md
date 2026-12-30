@@ -1,14 +1,18 @@
 # Resale Tracker
 
-Personal resale inventory and profit tracking. Version 0.6.1 uses React, TypeScript, and Vite. The daily automatic-sync app is served by a same-origin Cloudflare Worker and reads/writes a narrowly scoped private GitHub data repository. GitHub Pages remains the public local/manual recovery frontend. This is not a Mirpworks application.
+Personal resale inventory and profit tracking. Version 0.7.0 uses React, TypeScript, and Vite. The daily automatic-sync app is served by a same-origin Cloudflare Worker and reads/writes a narrowly scoped private GitHub data repository. GitHub Pages remains the public local/manual recovery frontend. This is not a Mirpworks application.
 
-## December 21, 2026 status
+## December 30, 2026 documentation status
+
+The secure daily app is <https://resale-tracker-private-sync.mirpkered.workers.dev/>. The private snapshot is canonical; GitHub Pages is the local/manual recovery frontend. The backup conflict preview was verified with synthetic records and a simulated backend, including switching between local and cloud choices and rejecting invalid backups. No real inventory was changed in that test. Physical iPhone import/restore testing remains separate.
+
+## December 21, 2026 status (historical)
 
 **Shipped.** [#4](https://github.com/mirpkered/resale-tracker/pull/4) preserves existing inventory fields during listing reimports; [#5](https://github.com/mirpkered/resale-tracker/pull/5) preserves return and payment state during sale edits; [#6](https://github.com/mirpkered/resale-tracker/pull/6) blocks conflicting import targets; [#7](https://github.com/mirpkered/resale-tracker/pull/7) previews the values from the selected restore before applying it.
 
 **Next verification.** On a physical iPhone, exercise import and backup/restore with disposable data against a mock backend or a verified separate test repository. In signed-in production, stop at preview; do not apply a test import or restore to the canonical inventory. The legacy local/manual frontend is for recovery, not the daily sync path.
 
-## Version 0.6.1 mobile startup and branding
+## Mobile startup and branding (introduced in 0.6.1)
 
 The approved green basket artwork is stored in `public/resale-tracker-icon.png`; generated 32, 180, 192, and 512 pixel icons live in `public/icons/`. The manifest uses paths relative to its own URL so both the GitHub Pages `/resale-tracker/` build and the Worker `/` build can install the app. On iPhone, open the deployed app and use the browser share menu's **Add to Home Screen** action. The app keeps local edits queued while offline and reports cloud persistence only after the Worker confirms a revision.
 
@@ -44,7 +48,7 @@ The GitHub Pages build uses `/resale-tracker/`; `npm run build:worker` uses `/` 
 ## GitHub repositories and deployment
 
 - Public app: [`mirpkered/resale-tracker`](https://github.com/mirpkered/resale-tracker), deployed to <https://mirpkered.github.io/resale-tracker/>.
-- Private data: [`mirpkered/resale-tracker-data`](https://github.com/mirpkered/resale-tracker-data), canonical empty document and sync workflow on `main`.
+- Private data: [`mirpkered/resale-tracker-data`](https://github.com/mirpkered/resale-tracker-data), canonical private snapshot and backup history on `main`.
 
 The Pages workflow in `.github/workflows/deploy.yml` installs dependencies, lints, type-checks, tests, builds, and deploys on pushes to `main`. The secure app workflow in `.github/workflows/deploy-worker.yml` validates on relevant changes and deploys the Worker when explicitly enabled with a Cloudflare deployment token. Set Pages source to **GitHub Actions**. Never add GitHub App credentials or financial records to the public app repository. The private repo's existing workflow remains available for recovery; automatic app writes use its Git data API directly and do not run Actions.
 
@@ -70,7 +74,7 @@ Manual item editing covers descriptions, purchase lot, quantity, allocated cost,
 
 The authenticated Worker app offers a **Command** action for typed commands and browser-provided speech recognition when `SpeechRecognition` or `webkitSpeechRecognition` is available. The app requests microphone access only after **Speak command** is tapped, does not retain raw audio, and never sends inventory records to a transcription service. Browser speech recognition may use the browser or operating-system provider's own speech service; its processing and availability depend on that platform. Unsupported browsers retain the typed-command workflow. No Resale Tracker transcription key, backend, or paid transcription service is required.
 
-Voice commands currently support inventory search, available-unit counts, purchase-lot cash/profit summaries, and sale proposals for available inventory. Every proposed sale must be reviewed and explicitly confirmed. Missing fees, shipping, or other expenses stay blank unless a confirmed Vinted default applies; an asking price is only an editable prefill. Sale corrections, returns, listing changes, and purchases remain manual workflows.
+Voice commands currently support inventory search, available-unit counts, purchase-lot cash/profit summaries, and sale proposals for available inventory. Every proposed sale must be reviewed and explicitly confirmed. Vinted marked-sold sales are treated as received; other platforms require the payment state to be confirmed in the review. Missing fees, shipping, or other expenses stay blank unless a confirmed Vinted default applies; an asking price is only an editable prefill. Sale corrections, returns, listing changes, and purchases remain manual workflows. Corrections preserve recorded partial payments and returns. Bundles retain one transaction with individual inventory lines; unverified per-item proceeds remain unallocated rather than inferred.
 
 Production starts with an empty local workspace when no private snapshot has been confirmed on this browser. Test fixtures are imported only by automated tests and are not included in the production application bundle.
 
